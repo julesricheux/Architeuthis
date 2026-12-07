@@ -1152,7 +1152,7 @@ def _model_fields(forecast, dataset: xr.Dataset) -> dict:
         for key, model in (getattr(item, "models", None) or {}).items()
         if isinstance(model, FunctionModel)
         and key not in dataset.data_vars
-        and set(model.input_names()) <= set(FORECAST_KEYS)
+        and set(model.input_names() or ()) <= set(FORECAST_KEYS)
     ]
     if not models:
         return {}

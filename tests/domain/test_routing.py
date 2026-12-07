@@ -629,6 +629,110 @@ def test_wind_at_a_height_without_its_components_is_reported(atmosphere, wave, c
 
 
 # ------------------------------------------------------------------------------
+# Functions of every routing quantity, numeric functions
+# ------------------------------------------------------------------------------
+
+ROUTING_QUANTITIES = {
+    "stw", "sog", "tws", "twa", "hs", "wa", "swh", "mwa", "aws", "awa", "twd",
+    "cog", "ctw", "mwd", "cs", "cd", "valid_time", "latitude", "longitude",
+    "tws_gust", "aws_gust",
+}
+
+
+def wind_quantities(height):
+    return {f"{name}{height}" for name in ("tws", "twd", "twa", "aws", "awa")}
+
+
+def cubic_vessel(polar, **options):
+    from architeuthis.vessel import Vessel
+
+    vessel = Vessel("cubic", sfoc=SFC, hotel_load=HOTEL_LOAD, max_power=1e6, verbose=False)
+    vessel.add_function("bhp", polar, **options)
+    return vessel
+
+
+def test_function_without_inputs_takes_every_routing_quantity(wave, current, open_sea):
+    from .conftest import uniform_forecast
+
+    seen = {}
+
+    def polar(x):
+        seen.update(x)
+        return 1.2 * x["stw"] ** 3
+
+    atmosphere = uniform_forecast("atmosphere", u10=5.0, v10=2.0, u100=6.0, v100=2.5, gust=9.0, t2m=285.0)
+    analysis = RoutingAnalysis(
+        "analysis", cubic_vessel(polar, numeric=True), make_voyage(), atmosphere, wave, current, open_sea,
+        verbose=False,
+    )
+    report = analysis.run(solve=False, solver_options=MUMPS)
+
+    # The quantities of the routing, the wind at each height and the other forecast
+    # variables, without the components that the routing has turned into them
+    assert set(seen) == ROUTING_QUANTITIES | wind_quantities(10) | wind_quantities(100) | {"t2m"}
+    assert seen["tws10"] == pytest.approx(np.ravel(report["tws"]))
+    assert seen["tws100"] == pytest.approx(np.hypot(6.0, 2.5) * KNOTS)
+    assert seen["tws_gust"] == pytest.approx(9.0 * KNOTS)
+    assert seen["t2m"] == pytest.approx(285.0)
+    assert seen["latitude"] == pytest.approx(np.ravel(report["clat"]))
+    assert seen["cog"] == pytest.approx(np.ravel(report["cog"]))
+
+
+def test_vessel_models_take_the_gusts_they_name(analyse, open_sea):
+    def polar(x):
+        return 1.2 * x["stw"] ** 3 + 5.0 * x["aws_gust"] + 0.0 * x["tws_gust"]
+
+    analysis = analyse(open_sea, vessel=cubic_vessel(polar, inputs=["stw", "tws_gust", "aws_gust"]), variables=["gust"])
+    report = analysis.run(solve=False, solver_options=MUMPS)
+
+    assert np.ravel(report["bhp"]) == pytest.approx(
+        1.2 * np.ravel(report["stw"]) ** 3 + 5.0 * np.ravel(report["aws_gust"])
+    )
+
+
+def wind_cubic(x):
+    """Cubic power, eased by the wind from astern: written for CasADi and for NumPy alike."""
+    return 1.2 * x["stw"] ** 3 * (1.0 + 0.2 * anp.cosd(x["twa"]))
+
+
+@pytest.mark.integration
+def test_numeric_polar_is_routed_as_its_symbolic_twin(analyse, open_sea):
+    def reports(**options):
+        analysis = analyse(open_sea, vessel=cubic_vessel(wind_cubic, **options))
+        return analysis.run(solve=False, solver_options=MUMPS), analysis.run(max_iter=100, solver_options=MUMPS)
+
+    reference, optimized = reports(inputs=["stw", "twa"])
+    numeric_reference, numeric_optimized = reports(numeric=True)
+
+    assert numeric_reference["fuel"] == pytest.approx(reference["fuel"], rel=1e-9)
+    assert numeric_optimized["status"] == 1
+    assert numeric_optimized["fuel"] == pytest.approx(optimized["fuel"], rel=1e-3)
+    # The solver moved the route, and to the same place with both polars
+    moved = np.ravel(numeric_optimized["lat"]) - np.ravel(numeric_reference["lat"])
+    assert np.max(np.abs(moved)) > 0.1
+    assert np.ravel(numeric_optimized["lat"]) == pytest.approx(np.ravel(optimized["lat"]), abs=1e-2)
+
+
+def test_numeric_models_are_solved_with_an_approximate_hessian(analyse, open_sea):
+    from architeuthis.common import set_status_sink
+
+    messages = []
+    set_status_sink(messages.append)
+    try:
+        numeric = analyse(open_sea, vessel=cubic_vessel(wind_cubic, numeric=True))
+        options = numeric._solver_options({"ipopt": {"linear_solver": "mumps"}})
+        symbolic = analyse(open_sea, vessel=cubic_vessel(wind_cubic, inputs=["stw", "twa"]))
+        untouched = symbolic._solver_options({"ipopt": {"linear_solver": "mumps"}})
+    finally:
+        set_status_sink(None)
+
+    assert options == {"ipopt": {"linear_solver": "mumps", "hessian_approximation": "limited-memory"}}
+    assert untouched == {"ipopt": {"linear_solver": "mumps"}}
+    assert len(messages) == 1 and "limited-memory" in messages[0]
+    assert numeric._solver_options(MUMPS) is MUMPS
+
+
+# ------------------------------------------------------------------------------
 # Additional variables
 # ------------------------------------------------------------------------------
 

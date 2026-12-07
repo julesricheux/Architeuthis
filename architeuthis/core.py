@@ -196,6 +196,12 @@ _PASSAGE_QUANTITIES = frozenset(_REPORT_QUANTITIES) - frozenset(_CONSUMPTION_QUA
 # Vessel inputs of the wind at a height, `twa100` for example: computed from the
 # forecast variables `u100` and `v100`, as the 10 m wind is from `u10` and `v10`.
 _WIND_AT_HEIGHT = re.compile(r"^(tws|twd|twa|aws|awa)(\d+)$")
+_WIND_QUANTITIES = ("tws", "twd", "twa", "aws", "awa")
+_WIND_COMPONENT = re.compile(r"^[uv](\d+)$")
+
+# Forecast variables that the routing turns into its own quantities: a vessel
+# model taking every quantity is given these, not their components.
+_ROUTING_FIELDS = frozenset(("swh", "uw", "vw", "uo", "vo", "gust"))
 
 # The variable that asks for the gusts, in kt: the true and apparent wind gusts.
 GUST_VARIABLE = "gust"
@@ -424,15 +430,21 @@ class RoutingAnalysis(ArchiteuthisAnalysis):
 
     Each vessel model is queried with the inputs it names among
     `stw`, `sog`, `tws`, `twa`, `hs` or `swh`, `wa` or `mwa`, `aws` and
-    `awa` (angles in absolute value), and the consumption quantities
-    computed before it, such as `bhp` or `total_power` for an `sfoc`
-    model. Any other input, a water
-    temperature or a wave period for example, is a forecast variable:
-    it is read from the first of `atmosphere`, `wave` and `current`
-    that has a model with that key. The wind at another height,
-    `tws100`, `twd100`, `twa100`, `aws100` or `awa100` for example, is
-    computed from the forecast variables `u100` and `v100`, relative to
-    the vessel as the 10 m wind is.
+    `awa` (angles in absolute value), `twd`, the gusts `tws_gust` and
+    `aws_gust` (kt), and the consumption quantities computed before
+    it, such as `bhp` or `total_power` for an `sfoc` model. Any other
+    input, a water temperature or a wave period for example, is a
+    forecast variable: it is read from the first of `atmosphere`,
+    `wave` and `current` that has a model with that key. The wind at
+    another height, `tws100`, `twd100`, `twa100`, `aws100` or `awa100`
+    for example, is computed from the forecast variables `u100` and
+    `v100`, relative to the vessel as the 10 m wind is.
+
+    A function added without `inputs` is given every quantity that the
+    routing has: those above, `cog`, `ctw`, `mwd`, `cs`, `cd`,
+    `valid_time`, `latitude` and `longitude` of the segment, the wind
+    at every height of the forecasts (10 m included: `tws10` is
+    `tws`), and every other forecast variable.
 
     `variables` asks for more quantities along the passage, which the
     vessel models need not use: they are computed at segment midpoints,
@@ -802,12 +814,25 @@ class RoutingAnalysis(ArchiteuthisAnalysis):
             key for _, kind, source, key in plan
             if kind == "model" and source == "vessel" and key not in consumption_keys
         ]
-        for key in self._vessel_inputs(vessel_keys):
+        inputs = self._vessel_inputs(vessel_keys)
+        if inputs is None:
+            # A model without named inputs takes every quantity of the routing
+            vessel_query |= {"cog": cog, "ctw": ctw, "mwd": mwd, "cs": cs, "cd": cd} | environment_query
+            inputs = self._available_inputs(forecast_queries)
+
+        # The gusts are computed once, for the vessel and for the variables
+        derived = {}
+        wind_quantities = {"tws": tws, "twa": twa, "sog": sog, "cog": cog}
+        for key in inputs:
             if key in vessel_query or key in CONSUMPTION_QUANTITIES:
                 continue
             wind = _WIND_AT_HEIGHT.match(key)
             if wind is not None:
                 vessel_query |= self._wind_at_height(wind.group(2), cog, sog, forecast_queries)
+            elif key in _GUST_QUANTITIES:
+                vessel_query[key] = self._derived_variable(
+                    key, wind_quantities, derived, atmosphere_query, forecast_queries,
+                )
             else:
                 vessel_query[key] = self._forecast_variable(key, forecast_queries)
 
@@ -853,7 +878,6 @@ class RoutingAnalysis(ArchiteuthisAnalysis):
             "current": environment_query,
             "vessel": vessel_query,
         }
-        derived = {}
         for name, kind, source, key in plan:
             if kind == "model":
                 passage[name] = getattr(self, source)(key, model_queries[source])
@@ -899,15 +923,42 @@ class RoutingAnalysis(ArchiteuthisAnalysis):
         derived[key] = value
         return value
 
-    def _vessel_inputs(self, var_keys: Sequence[str]) -> list:
+    def _vessel_inputs(self, var_keys: Sequence[str]) -> Optional[list]:
         """
         Inputs of the vessel models that routing queries, in order.
+
+        None when one of them takes every quantity of the routing.
         """
         inputs = []
         for var_key in var_keys:
-            for name in self.vessel.input_names(var_key):
+            names = self.vessel.input_names(var_key)
+            if names is None:
+                return None
+            for name in names:
                 if name not in inputs:
                     inputs.append(name)
+        return inputs
+
+    @staticmethod
+    def _available_inputs(forecast_queries) -> list:
+        """
+        The vessel inputs that the routing can compute, besides its own.
+
+        These are the gusts, the wind at every height of the forecasts
+        and every forecast variable that the routing does not turn into
+        a quantity of its own.
+        """
+        models = list(dict.fromkeys(key for forecast, _ in forecast_queries for key in forecast.models))
+        heights = [
+            match.group(1)
+            for match in map(_WIND_COMPONENT.match, models)
+            if match is not None and match.group(0)[0] == "u" and f"v{match.group(1)}" in models
+        ]
+        components = {f"{component}{height}" for height in heights for component in "uv"}
+
+        inputs = list(_GUST_QUANTITIES)
+        inputs += [f"{quantity}{height}" for height in sorted(heights, key=int) for quantity in _WIND_QUANTITIES]
+        inputs += [key for key in models if key not in components and key not in _ROUTING_FIELDS]
         return inputs
 
     def _forecast_variable(self, key, forecast_queries):
@@ -954,6 +1005,31 @@ class RoutingAnalysis(ArchiteuthisAnalysis):
             f"aws{height}": aws,
             f"awa{height}": np.abs(awa) if absolute else awa,
         }
+
+    def _solver_options(self, solver_options: dict) -> dict:
+        """
+        The solver options of a run, fit for the models in use.
+
+        The finite differences of a numeric function have no second
+        derivatives: IPOPT then approximates its Hessian, whatever the
+        options ask.
+        """
+        objects = (self.vessel, self.atmosphere, self.wave, self.current)
+        numeric = [
+            model.name
+            for item in objects
+            for model in item.models.values()
+            if getattr(model, "numeric", False)
+        ]
+        ipopt = (solver_options or {}).get("ipopt", {})
+        if not numeric or ipopt.get("hessian_approximation") == "limited-memory":
+            return solver_options
+
+        status(
+            f"⚠️ Warning: {numeric[0]} is a numeric function, without second derivatives. "
+            "IPOPT runs with hessian_approximation: limited-memory."
+        )
+        return dict(solver_options or {}) | {"ipopt": dict(ipopt) | {"hessian_approximation": "limited-memory"}}
 
     def _resolve_constraints(self, constraints, ctx) -> list:
         active_constraints = constraints if constraints is not None else self.constraints
@@ -1197,7 +1273,7 @@ class RoutingAnalysis(ArchiteuthisAnalysis):
                 max_iter=max_iter,
                 callback=callback,
                 behavior_on_failure="return_last",
-                options=solver_options,
+                options=self._solver_options(solver_options),
                 verbose=self.verbose,
             )
             solve_status = 1 if opti.return_status() in SOLVED else 2

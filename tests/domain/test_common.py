@@ -492,3 +492,156 @@ def test_interpolators_and_functions_share_the_models():
 
     assert table.models == {}
     assert table.var_keys == set()
+
+
+# ------------------------------------------------------------------------------
+# Functions of the whole query, numeric functions
+# ------------------------------------------------------------------------------
+
+
+def numeric_power(x, p):
+    """Plain NumPy, as a model of another library: it fails on CasADi symbols."""
+    calm = p["k"] * np.asarray(x["stw"], dtype=float) ** 3
+    wind = p["c"] * np.asarray(x["tws"], dtype=float) * np.cos(np.radians(x["twa"]))
+    return calm + wind, {"calm_water": calm}
+
+
+def numeric_model(output=None):
+    return common.FunctionModel(numeric_power, ["stw", "tws", "twa"], {"p": PARAMETERS}, output=output, numeric=True)
+
+
+def test_function_without_inputs_takes_the_whole_query():
+    seen = {}
+
+    def power(x):
+        seen.update(x)
+        return 1.2 * x["stw"] ** 3
+
+    table = Table()
+    table.add_function("power", power)
+
+    assert table.input_names("power") is None
+    assert float(table("power", {"stw": 10.0, "tws": 5.0})) == pytest.approx(1200.0)
+    assert set(seen) == {"stw", "tws"}
+
+
+def test_function_of_the_whole_query_needs_a_dict():
+    table = Table()
+    table.add_function("power", lambda x: x["stw"])
+
+    with pytest.raises(TypeError, match="dict"):
+        table("power", np.array([[1.0, 5.0]]))
+
+
+def test_numeric_function_takes_numbers():
+    model = numeric_model()
+
+    assert model({"stw": 10.0, "tws": 5.0, "twa": 0.0}) == pytest.approx(1210.0)
+    # A DM, as the queries of the other models give, is read as an array
+    assert model({"stw": ca.DM([10.0, 0.0]), "tws": 5.0, "twa": 0.0}) == pytest.approx([1210.0, 10.0])
+
+
+def test_numeric_function_is_differentiated_by_finite_differences():
+    stw, tws = ca.MX.sym("stw", 4), ca.MX.sym("tws", 4)
+    speeds, winds = np.linspace(6.0, 12.0, 4), np.linspace(10.0, 25.0, 4)
+
+    power = numeric_model()({"stw": stw, "tws": tws, "twa": 60.0})
+    function = ca.Function("f", [stw, tws], [power, ca.jacobian(power, stw), ca.jacobian(power, tws)])
+    value, by_speed, by_wind = (np.asarray(result) for result in function(speeds, winds))
+
+    assert value.ravel() == pytest.approx(1.2 * speeds**3 + 2.0 * winds * 0.5)
+    # Each point only depends on its own inputs
+    assert by_speed == pytest.approx(np.diag(3.0 * 1.2 * speeds**2), rel=1e-6, abs=1e-6)
+    assert by_wind == pytest.approx(np.eye(4), rel=1e-6, abs=1e-6)
+
+
+def test_numeric_function_selects_its_output():
+    stw = ca.MX.sym("stw", 2)
+
+    calm = numeric_model(output="calm_water")({"stw": stw, "tws": 5.0, "twa": 0.0})
+
+    assert np.asarray(ca.Function("f", [stw], [calm])([10.0, 0.0])).ravel() == pytest.approx([1200.0, 0.0])
+
+
+def test_numeric_function_gives_all_its_derivatives_in_one_call():
+    calls = []
+
+    def power(x):
+        calls.append(len(x["stw"]))
+        return 1.2 * x["stw"] ** 3 + x["tws"]
+
+    model = common.FunctionModel(power, ["stw", "tws"], numeric=True)
+    stw, tws = ca.MX.sym("stw", 5), ca.MX.sym("tws", 5)
+    jacobian = ca.Function("j", [stw, tws], [ca.jacobian(model({"stw": stw, "tws": tws}), ca.vertcat(stw, tws))])
+
+    jacobian(np.linspace(6.0, 12.0, 5), np.full(5, 10.0))
+
+    # Two points per input and row, whatever the number of rows
+    assert calls == [20]
+
+
+def test_numeric_function_is_differentiated_on_one_side_at_the_edge_of_its_domain():
+    def root(x):
+        with np.errstate(invalid="ignore"):
+            return np.sqrt(x["swh"]) + 2.0 * x["swh"]
+
+    swh = ca.MX.sym("swh", 2)
+    model = common.FunctionModel(root, ["swh"], numeric=True)
+    slope = ca.Function("slope", [swh], [ca.jacobian(model({"swh": swh}), swh)])
+
+    slopes = np.diag(np.asarray(slope([0.0, 1.0])))
+
+    # The square root has no value below 0
+    assert np.isfinite(slopes).all()
+    assert slopes[1] == pytest.approx(2.5, rel=1e-6)
+
+
+def test_models_of_one_numeric_function_share_its_calls():
+    calls = []
+
+    def polar(x, p):
+        calls.append(len(x["stw"]))
+        power = p["k"] * x["stw"] ** 3
+        return 0.2 * power, {"bhp": power}
+
+    table = Table()
+    table.add_function("hourly_consumption", polar, ["stw"], args={"p": PARAMETERS}, numeric=True)
+    table.add_function("bhp", polar, ["stw"], args={"p": PARAMETERS}, output="bhp", numeric=True)
+    stw = ca.MX.sym("stw", 3)
+    both = ca.Function("both", [stw], [table("hourly_consumption", {"stw": stw}), table("bhp", {"stw": stw})])
+
+    consumption, bhp = (np.asarray(result).ravel() for result in both([8.0, 10.0, 12.0]))
+
+    assert calls == [3]
+    assert bhp == pytest.approx(1.2 * np.array([8.0, 10.0, 12.0]) ** 3)
+    assert consumption == pytest.approx(0.2 * bhp)
+
+
+def test_numeric_function_drives_an_optimization():
+    opti = ca.Opti()
+    stw = opti.variable(3)
+    opti.set_initial(stw, 5.0)
+    model = common.FunctionModel(lambda x: (x["stw"] - 9.0) ** 2 + 1.0, ["stw"], numeric=True)
+    opti.minimize(ca.sum1(model({"stw": stw})))
+    opti.solver("ipopt", {"print_time": False}, {"print_level": 0, "hessian_approximation": "limited-memory"})
+
+    solution = opti.solve()
+
+    assert np.asarray(solution.value(stw)) == pytest.approx(9.0, abs=1e-4)
+
+
+def test_numeric_function_refuses_sx():
+    with pytest.raises(TypeError, match="MX"):
+        numeric_model()({"stw": ca.SX.sym("stw"), "tws": 5.0, "twa": 0.0})
+
+
+def test_numeric_function_is_copied_without_its_casadi_functions():
+    import copy
+
+    model = numeric_model()
+    model({"stw": ca.MX.sym("stw", 2), "tws": 5.0, "twa": 0.0})
+
+    clone = copy.deepcopy(model)
+
+    assert len(model._callbacks) == 1 and clone._callbacks == {}
+    assert clone({"stw": 10.0, "tws": 5.0, "twa": 0.0}) == pytest.approx(1210.0)

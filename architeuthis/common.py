@@ -14,8 +14,12 @@ Created on Thu Jan 15 12:44:25 2026
 """
 
 import os
+import re
 import logging
 from abc import ABC, abstractmethod
+
+import casadi as ca
+import numpy as onp
 
 import architeuthis.numpy as np
 from architeuthis.modeling import HybridInterpolatedModel
@@ -153,19 +157,257 @@ def _constant(x: dict, value: float) -> float:
     return value
 
 
+# Relative step of the finite differences of numeric functions: an input x is
+# moved by NUMERIC_STEP * (1 + |x|) on each side.
+NUMERIC_STEP = 1e-4
+
+# The latest calls of numeric functions: (function, args, names, X, result).
+# Several models of one function, as the consumption and the brake power of a
+# polar, are then computed in one call when queried at the same points.
+_NUMERIC_CALLS = []
+_NUMERIC_CALLS_KEPT = 4
+
+
+def _call_numeric(function: Callable, args: dict, names: tuple, X):
+    """
+    A numeric function on the rows of `X`, one column per input.
+
+    The result of the latest calls is kept, and given back for the same
+    function, arguments and points.
+    """
+    for known_function, known_args, known_names, known_X, result in _NUMERIC_CALLS:
+        if (
+            known_function is function
+            and known_names == names
+            and known_args.keys() == args.keys()
+            and all(known_args[key] is args[key] for key in args)
+            and known_X.shape == X.shape
+            and onp.array_equal(known_X, X)
+        ):
+            return result
+
+    result = function({name: X[:, column] for column, name in enumerate(names)}, **args)
+    _NUMERIC_CALLS.insert(0, (function, dict(args), names, X.copy(), result))
+    del _NUMERIC_CALLS[_NUMERIC_CALLS_KEPT:]
+    return result
+
+
+def _casadi_name(text: str) -> str:
+    """
+    A valid name of CasADi function from any text.
+
+    CasADi takes a letter, then letters, digits and single underscores:
+    the name of a lambda, "<lambda>", is not one.
+    """
+    name = re.sub(r"[^0-9a-zA-Z]+", "_", text).strip("_")
+    return name if name[:1].isalpha() else "f_" + name
+
+
+class _NumericCallback(ca.Callback):
+    """
+    A numeric function of the rows of a matrix, as a CasADi function.
+
+    Row i of the result only depends on row i of the inputs, one column
+    per input. Its Jacobian then has one entry per row and input, and
+    central differences on all the rows at once give it in one call of
+    the function, whatever the number of rows.
+
+    Args:
+        name: Name of the CasADi function.
+        values: Function of an array of shape (rows, n_inputs), giving
+            an array of that many rows.
+        n_rows: Number of rows of the inputs.
+        n_inputs: Number of inputs.
+        step: Relative step of the finite differences.
+    """
+
+    def __init__(
+        self,
+        name: str,
+        values: Callable,
+        n_rows: int,
+        n_inputs: int,
+        step: float,
+    ):
+        ca.Callback.__init__(self)
+        self.values = values
+        self.n_rows = n_rows
+        self.n_inputs = n_inputs
+        self.step = step
+        self.jacobian_callback = None
+        self.construct(name, {})
+
+    def get_n_in(self):
+        """
+        One input: the matrix of the inputs.
+        """
+        return 1
+
+    def get_n_out(self):
+        """
+        One output: the column of the values.
+        """
+        return 1
+
+    def get_sparsity_in(self, i):
+        """
+        Dense matrix, a row per point and a column per input.
+        """
+        return ca.Sparsity.dense(self.n_rows, self.n_inputs)
+
+    def get_sparsity_out(self, i):
+        """
+        Dense column, a row per point.
+        """
+        return ca.Sparsity.dense(self.n_rows, 1)
+
+    def jacobian_sparsity(self):
+        """
+        One entry per row and input: row i, column i of each input.
+        """
+        rows = onp.tile(onp.arange(self.n_rows), self.n_inputs)
+        columns = onp.arange(self.n_rows * self.n_inputs)
+        return ca.Sparsity.triplet(
+            self.n_rows,
+            self.n_rows * self.n_inputs,
+            rows.tolist(),
+            columns.tolist(),
+        )
+
+    def has_jac_sparsity(self, oind, iind):
+        """
+        The sparsity of the Jacobian is known.
+        """
+        return True
+
+    def get_jac_sparsity(self, oind, iind, symmetric):
+        """
+        The sparsity of the Jacobian, see `jacobian_sparsity`.
+        """
+        return self.jacobian_sparsity()
+
+    def eval(self, arg):
+        """
+        The values on the rows of the inputs.
+        """
+        return [ca.DM(self.values(arg[0].full()))]
+
+    def has_jacobian(self):
+        """
+        The Jacobian is computed here, by finite differences.
+        """
+        return True
+
+    def get_jacobian(self, name, inames, onames, opts):
+        """
+        The CasADi function of the Jacobian.
+        """
+        function = self
+
+        class Jacobian(ca.Callback):
+            """
+            Central differences of the function on all rows at once.
+            """
+
+            def __init__(self):
+                ca.Callback.__init__(self)
+                self.construct(name, opts)
+
+            def get_n_in(self):
+                """
+                The inputs, and the values, which are not used.
+                """
+                return 2
+
+            def get_n_out(self):
+                """
+                One output: the Jacobian.
+                """
+                return 1
+
+            def get_sparsity_in(self, i):
+                """
+                The inputs as the function takes them, no values.
+                """
+                if i == 0:
+                    return ca.Sparsity.dense(function.n_rows, function.n_inputs)
+                return ca.Sparsity(function.n_rows, 1)
+
+            def get_sparsity_out(self, i):
+                """
+                The sparsity of the Jacobian.
+                """
+                return function.jacobian_sparsity()
+
+            def eval(self, arg):
+                """
+                The Jacobian, from two points per input and row.
+                """
+                X = arg[0].full()
+                rows, n_inputs = X.shape
+                steps = function.step * (1. + onp.abs(X))
+
+                # All the moved points in one call: above then below, input by input
+                points = onp.tile(X, (2 * n_inputs, 1))
+                for column in range(n_inputs):
+                    above = slice(2 * column * rows, (2 * column + 1) * rows)
+                    below = slice((2 * column + 1) * rows, (2 * column + 2) * rows)
+                    points[above, column] += steps[:, column]
+                    points[below, column] -= steps[:, column]
+
+                values = function.values(points).reshape(2 * n_inputs, rows)
+                above, below = values[0::2], values[1::2]
+                slopes = (above - below) / (2. * steps.T)
+                if not onp.all(onp.isfinite(slopes)):
+                    # At an edge of its domain, the function has values on one side only
+                    here = function.values(X).reshape(1, rows)
+                    forward = (above - here) / steps.T
+                    backward = (here - below) / steps.T
+                    one_sided = onp.where(onp.isfinite(forward), forward, backward)
+                    slopes = onp.where(onp.isfinite(slopes), slopes, one_sided)
+                # Its entries are stored input by input, as the columns of the sparsity
+                return [ca.DM(function.jacobian_sparsity(), slopes.reshape(-1))]
+
+        # CasADi does not keep the Python object alive
+        self.jacobian_callback = Jacobian()
+        return self.jacobian_callback
+
+
+def _numeric_value(value):
+    """
+    A query value as a numeric function takes it: no CasADi DM.
+    """
+    if isinstance(value, ca.DM):
+        value = value.full().reshape(-1)
+    return value
+
+
 class FunctionModel:
     """
     A model computed by a function, R^N -> R^1.
 
     It is called like a HybridInterpolatedModel, with a dict of inputs,
     and calls `function(x, **args)`, where `x` holds the inputs named
-    in `inputs`. `args` are fixed arguments, such as fitted parameters.
-    Written with `architeuthis.numpy`, the function takes CasADi inputs
-    and the routing differentiates through it.
+    in `inputs`, or the whole query without `inputs`. `args` are fixed
+    arguments, such as fitted parameters. Written with
+    `architeuthis.numpy`, the function takes CasADi inputs and the
+    routing differentiates through it.
+
+    A `numeric` function is plain Python or NumPy instead, a model of
+    another library for example. It only sees numbers: asked with
+    CasADi inputs, it becomes a CasADi function whose derivatives are
+    central differences, at `step * (1 + |x|)` on each side of each
+    input, or on one side where the other has no value. Row i of its
+    result may only depend on row i of its inputs,
+    which are arrays of the same length, so that one call gives all
+    the derivatives. These have no second derivatives: IPOPT needs
+    `hessian_approximation: limited-memory`, its default here.
 
     Args:
         function: Function of a dict of inputs, and of `args`.
-        inputs: Names of the inputs, the keys of the queries.
+        inputs: Names of the inputs, the keys of the queries. None for
+            every key of the query: in a routing, every quantity that
+            it has, see `RoutingAnalysis`.
         args: Fixed keyword arguments of `function`.
         output: Which part of the result is the value: None for the
             result itself, or the first item of a tuple result; a key,
@@ -173,6 +415,9 @@ class FunctionModel:
             result such as `(value, components)`; an index of a tuple
             result; or a function of the result.
         name: Name of this model.
+        numeric: Whether the function only takes numbers.
+        step: Relative step of the finite differences of a `numeric`
+            function.
 
     Example:
         >>> def power(x, p):
@@ -184,25 +429,38 @@ class FunctionModel:
     def __init__(
         self,
         function: Callable,
-        inputs: Sequence[str],
+        inputs: Optional[Sequence[str]] = None,
         args: Optional[dict] = None,
         output: Union[None, str, int, Callable] = None,
         name: Optional[str] = None,
+        numeric: bool = False,
+        step: float = NUMERIC_STEP,
     ):
         self.function = function
-        self.inputs = list(inputs)
+        self.inputs = list(inputs) if inputs is not None else None
         self.args = dict(args) if args is not None else {}
         self.output = output
         self.name = name if name is not None else getattr(function, "__name__", "function")
+        self.numeric = bool(numeric)
+        self.step = float(step)
+        # CasADi functions of a numeric function, by inputs and number of rows
+        self._callbacks = {}
 
-    def input_names(self) -> list[str]:
+    def __getstate__(self):
+        """
+        The state to copy or pickle: the CasADi functions are rebuilt.
+        """
+        return self.__dict__ | {"_callbacks": {}}
+
+    def input_names(self) -> Optional[list[str]]:
         """
         Names of the inputs of this model.
 
         Returns:
-            The keys that a query of this model takes.
+            The keys that a query of this model takes, or None when it
+            takes every key of the query.
         """
-        return list(self.inputs)
+        return list(self.inputs) if self.inputs is not None else None
 
     def __call__(self, x: dict):
         """
@@ -210,17 +468,64 @@ class FunctionModel:
 
         Args:
             x: Inputs keyed by name. Keys that are not inputs of this
-                model are not passed to the function.
+                model are not passed to the function, unless it takes
+                them all.
 
         Returns:
             The selected output of the function.
         """
-        missing = [key for key in self.inputs if key not in x]
-        if missing:
-            raise KeyError(f"{self.name} needs the inputs {missing}.")
+        if self.inputs is None:
+            x = dict(x)
+        else:
+            missing = [key for key in self.inputs if key not in x]
+            if missing:
+                raise KeyError(f"{self.name} needs the inputs {missing}.")
+            x = {key: x[key] for key in self.inputs}
 
-        result = self.function({key: x[key] for key in self.inputs}, **self.args)
-        return self._select(result)
+        if not self.numeric:
+            return self._select(self.function(x, **self.args))
+        if any(isinstance(value, ca.SX) for value in x.values()):
+            raise TypeError(f"{self.name} is a numeric function: it takes numbers or CasADi MX, not SX.")
+        if any(isinstance(value, ca.MX) for value in x.values()):
+            return self._symbolic(x)
+        x = {key: _numeric_value(value) for key, value in x.items()}
+        return self._select(self.function(x, **self.args))
+
+    def _values(self, names: tuple, X):
+        """
+        The output on the rows of `X`, one column per input.
+        """
+        result = self._select(_call_numeric(self.function, self.args, names, X))
+        return onp.broadcast_to(onp.asarray(result, dtype=float).reshape(-1), (len(X),))
+
+    def _symbolic(self, x: dict):
+        """
+        The output of a numeric function for CasADi inputs.
+        """
+        names = tuple(x)
+        values = [value if isinstance(value, ca.MX) else _numeric_value(value) for value in x.values()]
+        rows = max(value.numel() if isinstance(value, ca.MX) else onp.size(value) for value in values)
+
+        columns = []
+        for value in values:
+            if isinstance(value, ca.MX):
+                column = ca.reshape(value, -1, 1)
+                if column.shape[0] == 1 and rows != 1:
+                    column = ca.repmat(column, rows, 1)
+            else:
+                column = ca.DM(onp.broadcast_to(onp.asarray(value, dtype=float).reshape(-1), (rows,)))
+            columns.append(column)
+
+        key = (names, rows)
+        if key not in self._callbacks:
+            self._callbacks[key] = _NumericCallback(
+                name=_casadi_name(f"{self.name}_{rows}x{len(names)}"),
+                values=lambda X: self._values(names, X),
+                n_rows=rows,
+                n_inputs=len(names),
+                step=self.step,
+            )
+        return self._callbacks[key](ca.horzcat(*columns))
 
     def _select(self, result):
         output = self.output
@@ -412,26 +717,35 @@ class ArchiteuthisData(ArchiteuthisObject):
         self,
         var_key: str,
         function: Callable,
-        inputs: Sequence[str],
+        inputs: Optional[Sequence[str]] = None,
         args: Optional[dict] = None,
         output: Union[None, str, int, Callable] = None,
+        numeric: bool = False,
     ):
         """
         Register a function as the model of a variable.
 
         It is called as `function(x, **args)`, where `x` is a dict of
-        the `inputs` of the query. Written with `architeuthis.numpy`, it
-        takes CasADi inputs and the routing differentiates through it.
-        A `var_key` that already exists is left as it is.
+        the `inputs` of the query, or of the whole query without
+        `inputs`. Written with `architeuthis.numpy`, it takes CasADi
+        inputs and the routing differentiates through it. A `numeric`
+        function, plain Python or NumPy, is differentiated by finite
+        differences instead, see `FunctionModel`. A `var_key` that
+        already exists is left as it is.
 
         Args:
             var_key: Key of the model when calling this object.
             function: Function of a dict of inputs, and of `args`.
-            inputs: Names of the inputs, the keys of the queries.
+            inputs: Names of the inputs, the keys of the queries. None
+                for every key of the query: for a vessel in a routing,
+                every quantity that the routing has.
             args: Fixed keyword arguments, such as fitted parameters.
             output: Which part of the result is the value, see
                 `FunctionModel`: for example a key of the components
                 of a `(value, components)` result.
+            numeric: Whether the function only takes numbers, as a
+                model of another library: it is then differentiated by
+                finite differences.
 
         Example:
             >>> vessel.add_function(
@@ -447,6 +761,7 @@ class ArchiteuthisData(ArchiteuthisObject):
             args=args,
             output=output,
             name=f"{self.name}_{var_key}",
+            numeric=numeric,
         )
         self.add_model(var_key, model, description=getattr(function, "__name__", None))
 
@@ -571,7 +886,14 @@ class ArchiteuthisData(ArchiteuthisObject):
         model = self.models[var_key]
         names = model.input_names()
 
-        if not isinstance(X, dict):
+        if names is None:
+            # The model takes the whole query
+            if not isinstance(X, dict):
+                raise TypeError(
+                    f"{self.name}: {var_key} takes every key of a query, "
+                    "which is then a dict."
+                )
+        elif not isinstance(X, dict):
             if np.is_casadi_type(X, recursive=False):
                 if X.shape[1] != len(names):
                     raise ValueError(
@@ -598,7 +920,7 @@ class ArchiteuthisData(ArchiteuthisObject):
     def input_names(
         self,
         var_key: str,
-    ) -> list[str]:
+    ) -> Optional[list[str]]:
         """
         Names of the inputs of a model.
 
@@ -606,7 +928,8 @@ class ArchiteuthisData(ArchiteuthisObject):
             var_key: Key of the model.
 
         Returns:
-            The keys that a query of this model takes.
+            The keys that a query of this model takes, or None when it
+            takes every key of the query.
         """
         return self.models[var_key].input_names()
 
