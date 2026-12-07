@@ -51,7 +51,7 @@
   const OVERLAY_MARGIN = 6 * HOUR;
   // Size of the points of the routes, 1 for the radius of the first pages:
   // it scales their radius and their white outline at every zoom.
-  const ROUTE_POINT_SCALE = 1.3;
+  const ROUTE_POINT_SCALE = 1.625;
   // Spacings of the isobars offered in the layers, in hPa, and the first.
   const ISOBAR_STEPS = [2, 4];
   const DEFAULT_ISOBAR_STEP = 4;
