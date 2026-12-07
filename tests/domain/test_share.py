@@ -390,6 +390,26 @@ def wave_period_dataset():
     return forecast_dataset(mwp=period, t2m=period + 280.0, ptype=ptype)
 
 
+def test_air_and_water_temperatures_are_two_named_layers(reports):
+    kelvin = np.full((TIME.size, LATITUDE.size, LONGITUDE.size), 288.15)
+    data = forecast_dataset(t2m=kelvin - 5.0, thetao=kelvin - 273.15 + 1.5)
+    data["thetao"].attrs["units"] = "degrees_C"
+
+    scene = share.build_scene(reports, forecasts={"IFS": data})
+    (source,) = scene["sources"]
+
+    assert source["layers"][-2:] == ["temperature", "water_temperature"]
+    assert [scene["layers"][layer]["label"] for layer in source["layers"][-2:]] == ["Air temperature", "Water temperature"]
+    assert [scene["layers"][layer]["unit"] for layer in source["layers"][-2:]] == ["°C", "°C"]
+    # The air in K, the water of Copernicus Marine already in degC.
+    assert np.nanmax(frame_values(source, "temperature", 0)) == pytest.approx(10.0, abs=0.01)
+    assert np.nanmax(frame_values(source, "water_temperature", 0)) == pytest.approx(16.5, abs=0.01)
+    # The skin temperature of a model, in K, is that of the water too.
+    skin = share.build_scene(reports, forecasts={"GFS": forecast_dataset(skt=kelvin)})
+    assert skin["sources"][0]["layers"][-1] == "water_temperature"
+    assert np.nanmax(frame_values(skin["sources"][0], "water_temperature", 0)) == pytest.approx(15.0, abs=0.01)
+
+
 def test_known_fields_have_their_units_scale_and_arrows(reports):
     scene = share.build_scene(reports, forecasts={"IFS": wave_period_dataset()})
     (source,) = scene["sources"]

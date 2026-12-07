@@ -3220,6 +3220,8 @@
     period: '<circle cx="12" cy="13.5" r="7.5"/><path d="M12 13.5V9.5M10 2.5h4M18.5 6.5l1.5-1.5"/>',
     slope: '<path d="M2 20h20M3 20c4-1 6-5 8-10 1.5-3.5 5-4.5 7-2.5 1.5 1.5.5 4-1.5 3.5"/>',
     temperature: '<path d="M14 14.5V5a2 2 0 0 0-4 0v9.5a4 4 0 1 0 4 0z"/><path d="M12 11v6"/>',
+    // The thermometer beside waves, for the water.
+    water_temperature: '<path d="M10 14.5V5a2 2 0 0 0-4 0v9.5a4 4 0 1 0 4 0z"/><path d="M8 11v6"/><path d="M15 9q1.75-2.5 3.5 0t3.5 0M15 14q1.75-2.5 3.5 0t3.5 0"/>',
     dew: '<path d="M12 3s6 6.6 6 11a6 6 0 0 1-12 0c0-4.4 6-11 6-11z"/>',
     cape: '<path d="M13 2 4.5 13.5H11L10 22l8.5-11.5H12z"/>',
     precipitation: `<path d="${CLOUD}"/><path d="M8 20.5l-.7 1.5M12 20.5l-.7 1.5M16 20.5l-.7 1.5" transform="translate(0 -1)"/>`,
@@ -3236,7 +3238,7 @@
   // Names of forecast variables with the icon of a field.
   const FIELD_ICON_NAMES = {
     u10: "wind", v10: "wind", si10: "wind", i10fg: "gust", fg10: "gust", swh: "waves", mwp: "period", pp1d: "period",
-    msl: "pressure", prmsl: "pressure", sp: "pressure", t2m: "temperature", sst: "temperature", thetao: "temperature",
+    msl: "pressure", prmsl: "pressure", sp: "pressure", t2m: "temperature", sst: "water_temperature", thetao: "water_temperature", skt: "water_temperature",
     d2m: "dew", r: "dew", rh: "dew", r2: "dew", mucape: "cape", tprate: "precipitation", prate: "precipitation",
     tp: "precipitation", tcc: "cloud", lcc: "cloud-low", mcc: "cloud-middle", hcc: "cloud-high", uo: "current", vo: "current",
   };

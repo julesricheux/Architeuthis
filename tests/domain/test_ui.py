@@ -42,8 +42,9 @@ LATITUDE = np.arange(30.0, 61.0, 2.0)
 LONGITUDE = np.arange(-70.0, 6.0, 2.0)
 
 VARIABLES = {
-    ("ifs", "oper"): {"u10": 5.0, "v10": 2.0, "msl": 101000.0, "fg10": 9.0, "mucape": 300.0, "ptype": 1.0},
-    ("gfs", "pgrb2.0p25"): {"u10": 4.0, "v10": 3.0, "prmsl": 101500.0, "gust": 8.0, "cape": 250.0},
+    ("ifs", "oper"): {"u10": 5.0, "v10": 2.0, "msl": 101000.0, "fg10": 9.0, "mucape": 300.0, "ptype": 1.0, "t2m": 285.0, "skt": 287.0},
+    # GFS names its surface temperature `t`.
+    ("gfs", "pgrb2.0p25"): {"u10": 4.0, "v10": 3.0, "prmsl": 101500.0, "gust": 8.0, "cape": 250.0, "t2m": 290.0, "t": 289.0},
     ("ifs", "wave"): {"swh": 2.0, "mwd": 250.0, "mwp": 8.0},
     ("gfs_wave", "global.0p25"): {"swh": 3.0, "dirpw": 240.0, "perpw": 9.0},
 }
@@ -52,8 +53,8 @@ SKY_VARIABLES = {
     "ifs": {"tcc": 0.9, "lcc": 0.8, "mcc": 0.3, "hcc": 0.2, "mucape": 400.0, "tprate": 2.0 / 3600.0, "t2m": 285.0, "d2m": 284.0, "t": 275.0},
     "gfs": {"tcc": 50.0, "lcc": 10.0, "mcc": 40.0, "hcc": 60.0, "cape": 0.0, "prate": 0.0, "t2m": 290.0, "d2m": 280.0, "t": 280.0},
 }
-IFS_LAYERS = ["wind", "gust", "waves", "pressure", "cape", "ptype", "period", "slope", "clouds"]
-GFS_LAYERS = ["wind", "gust", "waves", "pressure", "cape", "period", "slope", "clouds"]
+IFS_LAYERS = ["wind", "gust", "waves", "pressure", "cape", "ptype", "temperature", "water_temperature", "period", "slope", "clouds"]
+GFS_LAYERS = ["wind", "gust", "waves", "pressure", "cape", "temperature", "water_temperature", "period", "slope", "clouds"]
 
 
 def offered_layers(ui, layers):
@@ -368,6 +369,8 @@ def test_every_field_of_the_forecasts_is_offered_and_ticked(ui, layout):
     assert [option["value"] for option in offered] == offered_layers(ui, IFS_LAYERS)
     labels = {option["value"]: option["label"] for option in offered}
     assert [labels[layer] for layer in ("period", "slope", "clouds")] == ["Wave period", "Wave steepness", "Clouds"]
+    # Both temperatures, each named: GFS gives that of the surface as `t`, read as `skt`.
+    assert [labels[layer] for layer in ("temperature", "water_temperature")] == ["Air temperature", "Water temperature"]
     assert layout["fields-select"]["value"] == [option["value"] for option in offered]
 
 
@@ -393,6 +396,10 @@ def test_the_downloaded_fields_are_options_translated_for_each_model(ui):
     assert ui["ATMOS"]["ifs"].regex == regex("ifs", ui["ATMOSPHERE_FIELDS"])
     assert ui["WAVE"]["gfs"].regex == regex("gfs_wave", ui["WAVE_FIELDS"])
     assert regex("ifs", ["wind", "gust"]) == ":10[uv]:|:10fg:"
+    assert {"air_temperature", "water_temperature"} <= set(ui["ATMOSPHERE_FIELDS"])
+    assert re.search(regex("gfs", ["water_temperature"]), ":TMP:surface:6 hour fcst")
+    assert not re.search(regex("gfs", ["water_temperature"]), ":TMP:2 m above ground:6 hour fcst")
+    assert "skt" in ui["ATMOS"]["gfs"].data and "t" not in ui["ATMOS"]["gfs"].data
     assert re.search(regex("gfs", ["wind"]), ":UGRD:10 m above ground:6 hour fcst")
     assert not re.search(regex("gfs", ["wind"]), ":UGRD:10 mb:6 hour fcst")
 

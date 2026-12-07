@@ -232,8 +232,13 @@ ARROW_QUANTITIES = {
 GRAVITY = 9.80665  # m/s2
 
 
-def _kelvin_to_celsius(values):
-    return values - 273.15
+def _to_celsius(values):
+    # Models give temperatures in K, Copernicus Marine in degC: K when the
+    # units say so, or say nothing and the values are above 100.
+    units = str(values.attrs.get("units", values.attrs.get("GRIB_units", ""))).strip().lower()
+    if units in ("k", "kelvin") or (not units and float(values.max(skipna=True).fillna(0.0)) > 100.0):
+        return values - 273.15
+    return values
 
 
 def _rate_to_mm_per_hour(values):
@@ -279,14 +284,25 @@ FIELDS = {
     },
     "temperature": {
         "names": ("t2m",),
-        "label": "Temperature",
+        "label": "Air temperature",
         "unit": "°C",
         "description": "Air temperature at 2 m",
-        "convert": _kelvin_to_celsius,
+        "convert": _to_celsius,
         "colormap": FIELD_COLORMAPS["temperature"],
         "ticks": [-20, -10, 0, 10, 20, 30],
         "digits": 0,
         "arrows": "wind",
+    },
+    "water_temperature": {
+        "names": ("sst", "thetao", "skt"),
+        "label": "Water temperature",
+        "unit": "°C",
+        "description": "Temperature of the sea surface, or the skin temperature of the model",
+        "convert": _to_celsius,
+        "colormap": FIELD_COLORMAPS["water_temperature"],
+        "ticks": [0, 5, 10, 15, 20, 25, 30],
+        "digits": 1,
+        "arrows": "current",
     },
     "cape": {
         "names": ("mucape", "cape"),

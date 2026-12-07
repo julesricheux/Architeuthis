@@ -192,7 +192,8 @@ FIELD_COLORMAPS = {
     "pressure": ("RdYlBu_r", 960.0, 1050.0),  # hPa
     "period": ("YlGnBu", 0.0, 20.0),  # s
     "slope": ("magma", 0.0, 8.0),  # %
-    "temperature": ("RdYlBu_r", -30.0, 40.0),  # degC
+    "temperature": ("RdYlBu_r", -30.0, 40.0),  # degC, of the air
+    "water_temperature": ("RdYlBu_r", -2.0, 32.0),  # degC
     "cape": ("inferno", 0.0, 3000.0),  # J/kg
     "precipitation": ("YlGnBu", 0.0, 10.0),  # mm/h
     "clouds": ("clouds", 0.0, 100.0),  # %, CLOUD_COVER_STOPS

@@ -127,7 +127,8 @@ ATMOSPHERE_FIELDS = [
     "cape",
     "precipitation_type",
     "precipitation",
-    "temperature",
+    "air_temperature",
+    "water_temperature",
 ]
 WAVE_FIELDS = [
     "wave_height",
@@ -152,7 +153,8 @@ GRIB_SEARCH = {
         "cape": ":mucape:",
         "precipitation_type": ":ptype:",
         "precipitation": ":tprate:",
-        "temperature": ":2t:",
+        "air_temperature": ":2t:",
+        "water_temperature": ":skt:",  # the skin temperature: no sst in the open data
         "wave_height": ":swh:",
         "wave_direction": ":mwd:",
         "wave_period": ":mwp:",
@@ -163,13 +165,20 @@ GRIB_SEARCH = {
         "gust": ":GUST:surface",
         "cape": ":CAPE:255-0 mb above ground",
         "precipitation": ":PRATE:surface:[0-9]+ hour fcst",  # not the average
-        "temperature": ":TMP:2 m above ground",
+        "air_temperature": ":TMP:2 m above ground",
+        "water_temperature": ":TMP:surface",
     },
     "gfs_wave": {
         "wave_height": ":HTSGW:",
         "wave_direction": ":DIRPW:",
         "wave_period": ":PERPW:",
     },
+}
+
+# Fields that a model names differently from the others, renamed once read: GFS gives its
+# surface temperature as `t`, which share.py reads under `skt`, as the water temperature.
+RENAMED_FIELDS = {
+    "gfs": {"t": "skt"},
 }
 
 # NOAA's analysis of the North Atlantic surface, drawn between these corners.
@@ -318,6 +327,8 @@ else:
 for model in MODELS:
     ATMOS[model].load_data()
     WAVE[model].load_data()
+    renamed = {old: new for old, new in RENAMED_FIELDS.get(model, {}).items() if old in ATMOS[model].data}
+    ATMOS[model].data = ATMOS[model].data.rename(renamed)
 
 # The nine cloud fields of each model (sky.SKY_VARIABLES), always from the deterministic
 # run: the plots read them along the routes, and their total cover and precipitation rate
