@@ -165,7 +165,6 @@
     editable: false,
     editing: null,
     picker: null,
-    pointer: null,
     popup: null,
     ready: false,
   };
@@ -1443,7 +1442,7 @@
   }
 
   // --------------------------------------------------------------------
-  // Tooltips and readout
+  // Tooltips
   // --------------------------------------------------------------------
 
   let popup = null;
@@ -1553,8 +1552,6 @@
       state.popup = target && target.kind === "point" ? target : null;
       showPopup();
     }
-    state.pointer = event.lngLat;
-    updateReadout();
   }
 
   function onClick(event) {
@@ -1585,7 +1582,6 @@
     state.editing = { id: route.id, k: target.k };
     state.popup = null;
     showPopup();
-    updateReadout();
     const node = element("div", "editor");
     node.innerHTML =
       `<div class="popup-title"><span class="swatch" style="background:${route.color}"></span>${escapeHtml(routeLabel(route))}</div>` +
@@ -1664,59 +1660,8 @@
   }
 
   // ------------------------------------------------------------------
-  // Weather at a point: cursor readout and picker
+  // Weather at a point: the picker
   // ------------------------------------------------------------------
-
-  // The weather of the current source at a point, now: rows of label,
-  // value and detail, or a message.
-  function conditions(lat, lon) {
-    const source = currentSource();
-    if (!source) return { message: "No forecast in this file" };
-    const t = state.t;
-    lon = wrapLongitude(lon);
-    if (!frameAt(source, t)) return { message: `No ${source.label} forecast at this time`, source };
-    const q = source.quantities;
-    const rows = [];
-    // One row per layer of the file, with the direction of wind, waves and current.
-    includedLayers(source).forEach((layer) => {
-      const info = scene.layers[layer];
-      if (layer === "wind") {
-        const u = sampleAt(source, "wind_u", t, lat, lon), v = sampleAt(source, "wind_v", t, lat, lon);
-        const speed = Math.hypot(u, v);
-        if (speed === speed) rows.push({ label: "Wind", value: `${speed.toFixed(0)} kt`, detail: `from ${formatBearing((Math.atan2(-u, -v) * 180) / Math.PI)}` });
-      } else if (layer === "waves") {
-        const height = sampleAt(source, "swh", t, lat, lon);
-        const x = q.wave_x ? sampleAt(source, "wave_x", t, lat, lon) : NaN, y = q.wave_y ? sampleAt(source, "wave_y", t, lat, lon) : NaN;
-        if (height === height) rows.push({ label: "Waves", value: `${height.toFixed(1)} m`, detail: x === x && y === y ? `from ${formatBearing((Math.atan2(x, y) * 180) / Math.PI)}` : "" });
-      } else if (layer === "current") {
-        const u = sampleAt(source, "current_u", t, lat, lon), v = sampleAt(source, "current_v", t, lat, lon);
-        const speed = Math.hypot(u, v);
-        if (speed === speed) rows.push({ label: "Current", value: `${speed.toFixed(1)} kt`, detail: `to ${formatBearing((Math.atan2(u, v) * 180) / Math.PI)}` });
-      } else {
-        const value = layerValueAt(source, layer, t, lat, lon);
-        if (value === value) rows.push({ label: info.label, value: formatLayerValue(info, value), detail: rainText(source, layer, t, lat, lon) });
-      }
-    });
-    if (!rows.length) return { message: `Outside the ${source.label} forecast`, source };
-    return { rows, source };
-  }
-
-  function updateReadout() {
-    const readout = $("readout");
-    const pointer = state.pointer;
-    // The tooltip of a route point already tells the conditions there.
-    if (!pointer || state.popup || state.editing) { readout.hidden = true; return; }
-    const items = [`<span class="position">${formatPosition(pointer.lat, pointer.lng)}</span>`];
-    const found = conditions(pointer.lat, pointer.lng);
-    if (found.rows) {
-      found.rows.forEach((row) => items.push(`<span class="item">${escapeHtml(row.label)} <b>${escapeHtml(row.value)}</b>${row.detail ? " " + escapeHtml(row.detail) : ""}</span>`));
-      if (includedSources().length > 1) items.push(`<span class="muted">${escapeHtml(found.source.label)}</span>`);
-    } else {
-      items.push(`<span class="muted">${escapeHtml(found.message)}</span>`);
-    }
-    readout.innerHTML = items.join("");
-    readout.hidden = false;
-  }
 
   let pickerMarker = null;
   let pickerShown = false;
@@ -3899,7 +3844,6 @@
     if (!state.ready) return;
     updateCursor();
     updateBoats();
-    updateReadout();
     updatePicker();
     updatePlotCursors();
     if (fieldsPending) {
@@ -4337,7 +4281,7 @@
     });
     map.on("mousemove", onPointer);
     map.on("click", onClick);
-    map.on("mouseout", () => { state.pointer = null; state.popup = null; showPopup(); updateReadout(); });
+    map.on("mouseout", () => { state.popup = null; showPopup(); });
     map.on("moveend", () => { if (state.ready) { updateArrows(); persist(); } });
 
     document.addEventListener("keydown", (event) => {
