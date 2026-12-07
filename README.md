@@ -162,8 +162,10 @@ Name an input, and the routing provides it. No wiring, no plumbing:
 | Your model asks for | The routing |
 | --- | --- |
 | `stw`, `sog`, `tws`, `twd`, `twa`, `aws`, `awa`, `hs`/`swh`, `wa`/`mwa` | computes them along the route, relative to the vessel |
+| the gusts `tws_gust`, `aws_gust` | computes them from the forecast's `gust` |
 | `tws100`, `twa100`, `aws100`, `awa100`... at **any height** | computes them the same way from the forecast's `u100` and `v100` |
 | **anything else**: `water_temperature`, `mwp`, `air_temperature`... | samples the forecast that has a model of that name |
+| **nothing**: `add_function(key, my_polar)` without `inputs` | gives it all of the above, the wind at every height and every forecast variable |
 
 So the forecasts above only need a few more lines, and the routing is unchanged:
 
@@ -181,6 +183,7 @@ Quantities your model does not use can be computed all the same, to constrain th
 **💡 Good practice**
 
 - **Stay differentiable:** write with `architeuthis.numpy`, and use `np.where`, `np.softmax` or `np.sigmoid` rather than `if` on values.
+- **Or stay numeric:** a model in plain NumPy or SciPy, or a compiled one, is routed with `add_function(..., numeric=True)`, which differentiates it by finite differences. Keep it smooth and vectorized; it is slower.
 - **Mind the units:** routing quantities are in kt and degrees, angles in absolute value. Forecast fields arrive as stored (m/s, K): convert them with `fac=` or a function.
 - **Return components:** `(value, {"sails": ...})`, then pick one with `output=`.
 - **Set a realistic `max_power`, or `None`:** a huge power limit unsettles the solver. `max_power=None`, the default, leaves the power free.

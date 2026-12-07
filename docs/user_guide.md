@@ -87,7 +87,7 @@ Keys that a variable does not take are ignored, so one query can serve several v
 
 ### Polars as functions
 
-A table is one kind of model. `add_function(var_key, function, inputs, args=None, output=None)` registers a function instead: it is called as `function(x, **args)`, where `x` is a dict of its `inputs`, and `args` holds fixed arguments such as fitted parameters. Written with `architeuthis.numpy`, without `if` on values, it takes CasADi inputs and the routing differentiates through it. `output` picks the value when the function returns more: a key of a dict, a key of the dict of a `(value, components)` tuple, an index, or a function of the result. `add_model` registers any other object that is called with a dict and has an `input_names()` method.
+A table is one kind of model. `add_function(var_key, function, inputs=None, args=None, output=None, numeric=False)` registers a function instead: it is called as `function(x, **args)`, where `x` is a dict of its `inputs`, and `args` holds fixed arguments such as fitted parameters. Written with `architeuthis.numpy`, without `if` on values, it takes CasADi inputs and the routing differentiates through it. `output` picks the value when the function returns more: a key of a dict, a key of the dict of a `(value, components)` tuple, an index, or a function of the result. `add_model` registers any other object that is called with a dict and has an `input_names()` method.
 
 A vessel defined by semi-empirical functions needs no polar file:
 
@@ -108,7 +108,7 @@ vessel.add_function(
 )
 ```
 
-The routing gives each vessel model the inputs it names. It computes `stw`, `sog`, `tws`, `twd`, `twa`, `hs` (or `swh`), `wa` (or `mwa`), `aws` and `awa`, angles relative to the COG in absolute value. The wind at another height is computed the same way from its components: an input `tws100`, `twd100`, `twa100`, `aws100` or `awa100` makes the routing read `u100` and `v100` (m/s) from the forecasts, so `atmosphere.add_interpolator("u100", ...)` and `"v100"` are all it takes; any height works. Any other input is a forecast variable, read at the middle of each segment from the first of `atmosphere`, `wave` and `current` that has a model with that key, so register it there under the name the vessel uses. A conversion is a function of the forecast itself:
+The routing gives each vessel model the inputs it names. It computes `stw`, `sog`, `tws`, `twd`, `twa`, `hs` (or `swh`), `wa` (or `mwa`), `aws` and `awa`, angles relative to the COG in absolute value, and the gusts `tws_gust` and `aws_gust` in kt, from the `gust` of the atmosphere, else `tws * GUST_DEFAULT_RATIO`. The wind at another height is computed the same way from its components: an input `tws100`, `twd100`, `twa100`, `aws100` or `awa100` makes the routing read `u100` and `v100` (m/s) from the forecasts, so `atmosphere.add_interpolator("u100", ...)` and `"v100"` are all it takes; any height works. Any other input is a forecast variable, read at the middle of each segment from the first of `atmosphere`, `wave` and `current` that has a model with that key, so register it there under the name the vessel uses. A conversion is a function of the forecast itself:
 
 ```python
 wave.add_interpolator("mwp", "valid_time", "latitude", "longitude")
@@ -126,6 +126,32 @@ A Herbie forecast may mix fields at different levels in one download, such as th
 `examples/function_polar_routing.py` routes a voyage with a dummy polar of this kind, which depends on `stw`, `tws`, `twa`, `swh`, `mwa` and the air temperature of IFS. It needs no polar file and no credentials.
 
 Each vessel model is evaluated separately, so a function that computes all components is computed once per model the routing uses when the problem is built.
+
+Without `inputs`, a vessel function is given every quantity that the routing has, so it reads what it knows by name and takes a new forecast variable without any change: the quantities above, the gusts, `cog`, `ctw`, `mwd`, `cs`, `cd`, the `valid_time`, `latitude` and `longitude` of the segment, the wind at every height whose components the forecasts have (10 m included: `tws10` is `tws`), and every other forecast variable under its key. The components that the routing has turned into these quantities (`u10`, `v10`, `uw`, `vw`, `uo`, `vo`, `gust`) are left out.
+
+```python
+MAIN_SAIL_LIMIT = 35.  # kt of apparent gust
+
+def polar(x, sails):
+    # The share of the sails that is set, eased over 2 kt rather than a step
+    in_use = np.clip((MAIN_SAIL_LIMIT - x["aws_gust"]) / 2., 0., 1.) if sails else 0.
+    return my_model.consumption(x["stw"], x["aws100"], x["awa100"], x["swh"], x["t2m"], sails=in_use)
+
+vessel = Vessel("all_sails")
+vessel.add_function("hourly_consumption", polar, args={"sails": True})
+```
+
+### Numeric functions
+
+A polar written with plain NumPy or SciPy, or calling a compiled model, cannot take CasADi values. `add_function(..., numeric=True)` routes with it all the same: the function is always called with NumPy arrays, one value per segment, and the routing differentiates it by central finite differences, a relative step of `common.NUMERIC_STEP` (1e-4) on each side of each input, and on one side only where the other is not finite.
+
+- **One segment, one value:** the result at a segment depends on the inputs of that segment only, and the function is vectorized. All the derivatives then cost one call, on `2 * n_inputs * n_segments` points, at each iteration of the solver.
+- **Smooth:** a step in the result gives the solver no slope to follow. Ease the range of use of a sail over a few knots, as above, rather than switching at a threshold.
+- **Shared calls:** models of the same function and `args`, such as a consumption and a brake power picked with `output`, are computed in one call when queried at the same points.
+- **No second derivatives:** the routing sets IPOPT's `hessian_approximation` to `"limited-memory"`, the default of `DEFAULT_SOLVER_OPTIONS`, with a ⚠️ status when the options given ask otherwise.
+- **Slower than a symbolic function:** count the time of one call per iteration. Naming `inputs` shortens it, since only those are moved.
+
+A numeric function takes numbers and CasADi MX, not SX, and works on forecasts as on vessels.
 
 ### Consumption
 
