@@ -111,6 +111,31 @@ def test_copernicus_satellite_without_credentials_stops_before_downloading(subse
     subset.assert_not_called()
 
 
+@patch("architeuthis.copernicus.copernicusmarine.subset", side_effect=ConnectionError("no network"))
+def test_copernicus_satellite_offline_uses_a_file_that_covers_the_request(subset, cmems_credentials, tmp_path, capsys):
+    path = tmp_path / "dummy-dataset_multi-vars_test.nc"
+    cmems_grid(["2026-11-17 05:00", "2026-11-18 10:00"]).to_netcdf(path)
+    domain = dict(min_lon=-19.0, max_lon=-1.0, min_lat=40.0, max_lat=46.0)
+    data = CopernicusSatelliteData("cmems", "dummy-dataset", ["wind_speed"], start=START, end=END, **domain)
+    data.output_path = str(tmp_path)
+
+    data._download_data()
+
+    # "inside" clips the request: the server is asked first
+    subset.assert_called_once()
+    assert data.path == [str(path)]
+    assert "⚠️" in capsys.readouterr().out
+
+
+@patch("architeuthis.copernicus.copernicusmarine.subset", side_effect=ConnectionError("no network"))
+def test_copernicus_satellite_offline_without_a_file_fails(subset, cmems_credentials, tmp_path):
+    data = CopernicusSatelliteData("cmems", "dummy-dataset", ["wind_speed"], start=START, end=END, **DOMAIN)
+    data.output_path = str(tmp_path)
+
+    with pytest.raises(ConnectionError):
+        data._download_data()
+
+
 def test_copernicus_ascat_keeps_the_measurements_of_the_period():
     ascat = CopernicusASCATData("ascat", start=START, end=END, satellites=["metopb"], orbits=["asc", "des"])
     ascat.data = [

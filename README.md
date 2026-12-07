@@ -330,7 +330,7 @@ Set `ARCHITEUTHIS_HOME` to move it, then open a new terminal: `setx ARCHITEUTHIS
    print(copernicusmarine.login(get_credential("CMEMS_USER"), get_credential("CMEMS_PWD"), check_credentials_valid=True))
    ```
 
-The same account gives the currents of `CopernicusForecast` and the ASCAT winds of `CopernicusASCATData`. Already logged in with `copernicusmarine login`? Architeuthis uses that file when it finds no credential of its own.
+The same account gives the currents of `CopernicusForecast` and the ASCAT winds of `CopernicusASCATData`. A subset already in `~/data/cmems/` is found there without a connection or credentials, so a routing can be launched offline with the currents fetched before. Already logged in with `copernicusmarine login`? Architeuthis uses that file when it finds no credential of its own.
 
 ### Climate Data Store (ERA5)
 

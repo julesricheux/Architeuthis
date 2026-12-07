@@ -9,6 +9,7 @@ import pytest
 import xarray as xr
 
 import architeuthis.forecast as forecast_module
+from architeuthis.copernicus import request_time, subset_extent
 from architeuthis.credentials import MissingCredentialError
 from architeuthis.forecast import (
     HRDPSForecast,
@@ -424,6 +425,222 @@ def test_copernicus_conversion_renames_time_and_pads_it():
     assert forecast.data["valid_time"].dtype == float
     assert forecast.data["valid_time"].size == 4
     assert np.all(forecast.data["u10"].values[-2:] == 0.0)
+
+
+# The files already downloaded, found without the server
+
+CACHED_START = pd.Timestamp("2025-01-15", tz="UTC")
+CACHED_END = pd.Timestamp("2025-01-16", tz="UTC")
+CACHED_DOMAIN = {"min_lon": -10.2, "max_lon": 0.2, "min_lat": 39.8, "max_lat": 50.2}
+
+
+def write_subset(
+    directory,
+    name="dummy-dataset_uo-vo_test.nc",
+    longitude=(-10., 0.),
+    latitude=(40., 50.),
+    start=CACHED_START,
+    hours=24,
+    variables=("uo", "vo"),
+    value=1.,
+):
+    """Write a file as the toolbox does: hourly, every half degree, one depth."""
+    coords = {
+        "time": pd.date_range(start.tz_localize(None), periods=hours + 1, freq="h"),
+        "depth": np.array([0.494025], dtype="float32"),
+        "latitude": np.arange(latitude[0], latitude[1] + 0.25, 0.5, dtype="float32"),
+        "longitude": np.arange(longitude[0], longitude[1] + 0.25, 0.5, dtype="float32"),
+    }
+    values = np.full([len(coordinate) for coordinate in coords.values()], value, dtype="float32")
+    path = directory / name
+    xr.Dataset({variable: (tuple(coords), values) for variable in variables}, coords=coords).to_netcdf(path)
+    return str(path)
+
+
+def cached_forecast(directory, date=CACHED_START, end=CACHED_END, **domain):
+    forecast = CopernicusForecast(
+        "cmems",
+        dataset="dummy-dataset",
+        variables=["uo", "vo"],
+        date=date,
+        end=end,
+        **(CACHED_DOMAIN | domain),
+    )
+    forecast.output_path = str(directory)
+    return forecast
+
+
+def no_connection(*args, **kwargs):
+    raise ConnectionError("no network")
+
+
+def test_request_time_reads_a_date_as_the_toolbox_does():
+    naive = dt.datetime(2025, 1, 15, 12)
+
+    assert request_time(None) is None
+    assert request_time("2025-01-15T12:00") == pd.Timestamp("2025-01-15T12:00")
+    assert request_time(pd.Timestamp("2025-01-15T12:00", tz="Europe/Paris")) == pd.Timestamp("2025-01-15T11:00")
+    # A naive datetime is a local time
+    assert request_time(naive) == pd.Timestamp(naive.astimezone(dt.timezone.utc)).tz_localize(None)
+
+
+def test_subset_extent_reads_the_coordinates_of_a_file(tmp_path):
+    extent = subset_extent(write_subset(tmp_path))
+
+    assert {"uo", "vo"} <= extent["variables"]
+    assert extent["longitude"] == pytest.approx((-10., 0., 0.5))
+    assert extent["latitude"] == pytest.approx((40., 50., 0.5))
+    assert extent["depth"] == pytest.approx((0.494025, 0.494025, 0.))
+    assert extent["time"] == pytest.approx((CACHED_START.timestamp(), CACHED_END.timestamp(), 3600.))
+
+
+def test_subset_extent_of_a_broken_file_is_none(tmp_path):
+    (tmp_path / "broken.nc").write_bytes(b"stopped download")
+
+    assert subset_extent(str(tmp_path / "broken.nc")) is None
+
+
+@patch("architeuthis.copernicus.copernicusmarine.subset")
+def test_copernicus_reads_a_downloaded_subset_without_server_or_credentials(subset, tmp_path, capsys):
+    path = write_subset(tmp_path)
+    (tmp_path / "dummy-dataset_uo-vo_stopped.nc").write_bytes(b"stopped download")
+    forecast = cached_forecast(tmp_path)
+
+    forecast.load_data()
+
+    subset.assert_not_called()
+    assert forecast.path == path
+    assert not forecast.empty
+    assert "💾" in capsys.readouterr().out
+    assert forecast.data["valid_time"].size == 25 + len(PADDING_SECONDS)
+    assert forecast.data["uo"].isel(valid_time=0).values.max() == 1.
+
+
+@pytest.mark.parametrize(
+    "file, request_",
+    [
+        ({"variables": ("uo",)}, {}),  # a variable is missing
+        ({"name": "other-dataset_uo-vo_test.nc"}, {}),  # another dataset
+        ({"longitude": (-9., 0.)}, {}),  # the western edge is missing
+        ({"hours": 20}, {}),  # the end of the period is missing
+        ({"longitude": (-12., 0.)}, {}),  # more than the request: only the server tells its file
+        ({}, {"end": None}),  # only the server knows where the dataset ends
+    ],
+)
+@patch("architeuthis.copernicus.copernicusmarine.subset")
+def test_copernicus_asks_the_server_for_a_subset_it_does_not_hold(subset, cmems_credentials, tmp_path, file, request_):
+    write_subset(tmp_path, **file)
+    subset.return_value.file_path = "dummy.nc"
+    forecast = cached_forecast(tmp_path, **request_)
+
+    forecast._download_data()
+
+    subset.assert_called_once()
+    assert forecast.path == "dummy.nc"
+
+
+@patch("architeuthis.copernicus.copernicusmarine.subset", side_effect=no_connection)
+def test_copernicus_offline_uses_a_file_that_covers_the_request(subset, cmems_credentials, tmp_path, capsys):
+    write_subset(tmp_path, name="dummy-dataset_uo-vo_short.nc", longitude=(-20., 10.), latitude=(30., 60.), hours=30)
+    path = write_subset(tmp_path, name="dummy-dataset_uo-vo_long.nc", longitude=(-20., 10.), latitude=(30., 60.), hours=40)
+    write_subset(tmp_path, name="dummy-dataset_uo-vo_late.nc", start=CACHED_START + pd.Timedelta(6, unit="h"), hours=72)
+    forecast = cached_forecast(
+        tmp_path,
+        date=CACHED_START + pd.Timedelta(3, unit="h"),
+        end=CACHED_START + pd.Timedelta(48, unit="h"),
+    )
+
+    forecast.load_data()
+
+    subset.assert_called_once()
+    assert forecast.path == path  # the one that goes the furthest, among those with the start
+    assert not forecast.empty
+    output = capsys.readouterr().out
+    assert "⚠️" in output and "dummy-dataset_uo-vo_long.nc" in output
+    # Only the request is kept, as the server would have sent it
+    data = forecast.data
+    assert (data["longitude"].min(), data["longitude"].max()) == (-10., 0.)
+    assert (data["latitude"].min(), data["latitude"].max()) == (40., 50.)
+    times = data["valid_time"].values[: -len(PADDING_SECONDS)]
+    assert times[0] == (CACHED_START + pd.Timedelta(3, unit="h")).timestamp()
+    assert times[-1] == (CACHED_START + pd.Timedelta(40, unit="h")).timestamp()
+
+
+@patch("architeuthis.copernicus.copernicusmarine.subset", side_effect=no_connection)
+def test_copernicus_offline_without_an_end_uses_the_file_that_goes_the_furthest(subset, cmems_credentials, tmp_path):
+    write_subset(tmp_path, name="dummy-dataset_uo-vo_short.nc", hours=30)
+    path = write_subset(tmp_path, name="dummy-dataset_uo-vo_long.nc", hours=60)
+    forecast = cached_forecast(tmp_path, end=None)
+
+    forecast._download_data()
+
+    assert forecast.path == path
+
+
+@patch("architeuthis.copernicus.copernicusmarine.subset", side_effect=no_connection)
+def test_copernicus_offline_without_a_file_gives_an_empty_dataset(subset, cmems_credentials, tmp_path, capsys):
+    write_subset(tmp_path, longitude=(-5., 0.))  # not the whole domain
+    forecast = cached_forecast(tmp_path)
+
+    forecast.load_data()
+
+    assert forecast.empty
+    assert forecast.path is None
+    output = capsys.readouterr().out
+    assert "⚠️" in output and "ConnectionError: no network" in output
+    assert set(forecast.data.data_vars) == {"uo", "vo"}
+    assert np.isnan(forecast.data["uo"].values[: -len(PADDING_SECONDS)]).all()
+    times = forecast.data["valid_time"].values
+    assert (times[0], times[-3]) == (CACHED_START.timestamp(), CACHED_END.timestamp())
+    assert forecast.data["longitude"].values[[0, -1]].tolist() == [CACHED_DOMAIN["min_lon"], CACHED_DOMAIN["max_lon"]]
+
+    # The interpolators of a routing script still build, and read no current
+    forecast.add_interpolator(
+        "uo", "valid_time", "latitude", "longitude",
+        time_slice=slice(None, None, 3),
+        latitude_slice=slice(None, None, 3),
+        longitude_slice=slice(None, None, 3),
+        method="bspline",
+    )
+    query = {"valid_time": CACHED_START.timestamp() + 3600., "latitude": 45., "longitude": -5.}
+    assert float(forecast("uo", query)) == 0.
+
+
+@patch("architeuthis.copernicus.copernicusmarine.subset", side_effect=no_connection)
+def test_copernicus_without_an_end_has_an_empty_dataset_of_ten_days(subset, cmems_credentials, tmp_path):
+    forecast = cached_forecast(tmp_path, end=None)
+
+    forecast.load_data()
+
+    times = forecast.data["valid_time"].values
+    assert times[-3] - times[0] == 10 * 86400.
+
+
+@patch("architeuthis.copernicus.copernicusmarine.subset")
+def test_copernicus_downloads_again_after_an_empty_dataset(subset, cmems_credentials, tmp_path):
+    forecast = cached_forecast(tmp_path)
+    subset.side_effect = no_connection
+    forecast._download_data()
+    assert forecast.empty
+
+    subset.side_effect = None
+    subset.return_value.file_path = "dummy.nc"
+    forecast._download_data()
+
+    assert not forecast.empty
+    assert forecast.path == "dummy.nc"
+
+
+@patch("architeuthis.copernicus.copernicusmarine.subset")
+def test_copernicus_without_credentials_uses_a_file_that_covers_the_request(subset, tmp_path, capsys):
+    path = write_subset(tmp_path, longitude=(-20., 10.), latitude=(30., 60.), hours=48)
+
+    forecast = cached_forecast(tmp_path)
+    forecast._download_data()
+
+    subset.assert_not_called()
+    assert forecast.path == path
+    assert "⚠️" in capsys.readouterr().out
 
 
 # ------------------------------------------------------------------------------

@@ -31,8 +31,8 @@ from herbie import Herbie, HerbieLatest, FastHerbie
 from scipy.ndimage import distance_transform_edt
 from architeuthis.toolbox.string_formatting import get_request_id
 from architeuthis.common import ArchiteuthisData, ArchiteuthisSpatialData, Datetime, ENSEMBLE_KEYS, FORECAST_KEYS, TOPOGRAPHY_KEYS, _CDS_URL, _HOME, _TOPOGRAPHY_URL, _USER_HOME, status
-from architeuthis.copernicus import CopernicusMarineData
-from architeuthis.credentials import require_credentials
+from architeuthis.copernicus import ANGLE_TOLERANCE, TIME_TOLERANCE, CopernicusMarineData, request_time
+from architeuthis.credentials import MissingCredentialError, require_credentials
 
 
 logging.getLogger("cdsapi").handlers.clear()
@@ -974,6 +974,12 @@ class EnsembleHerbieForecast(HerbieForecast):
         )
 
           
+# Points per dimension of the grid of an empty Copernicus dataset, enough for
+# the slices of an interpolator, and its period when the request has no end.
+EMPTY_GRID_SIZE = 25
+EMPTY_PERIOD = pd.Timedelta(10, unit="D")
+
+
 class CopernicusForecast(CopernicusMarineData, Forecast):
     """
     A forecast of the Copernicus Marine Service (CMEMS).
@@ -981,6 +987,17 @@ class CopernicusForecast(CopernicusMarineData, Forecast):
     Credentials come from `CMEMS_USER` and `CMEMS_PWD`, read from the
     environment or the credential store when downloading (see
     `architeuthis.credentials`), else from `copernicusmarine login`.
+
+    The files of `~/data/cmems/` are searched before the server is
+    asked, by their own coordinates: a request with a `date` and an
+    `end` that was downloaded before is read from its file, without a
+    connection or credentials. When the download fails, the forecast
+    falls back on a file that covers the domain and the start of the
+    period, and without one on an empty dataset (`empty` is then True):
+    the variables without values on a coarse grid of the domain and the
+    period, which the interpolators read as zero, so that a routing
+    still runs, without this forecast. Both come with a ⚠️ status.
+    Missing credentials are still an error when no file can be used.
 
     Args:
         name: Name of this object, used in status messages.
@@ -1028,6 +1045,9 @@ class CopernicusForecast(CopernicusMarineData, Forecast):
         self.max_depth = 0.49402499198913574
         
         self.output_path = os.path.join(_HOME, "cmems")
+
+        # Whether the data could neither be found nor downloaded
+        self.empty = False
         
         super().__init__(name, date, None, min_lon, max_lon, min_lat, max_lat, time_unit, verbose)
         
@@ -1036,18 +1056,87 @@ class CopernicusForecast(CopernicusMarineData, Forecast):
         return pd.Timestamp.today().normalize()
         
     def _download_data(self):
-        self.path = self._subset(
-            self.dataset,
-            self.variables,
-            self.f00,
-            self.f99,
-            min_depth=self.min_depth,
-            max_depth=self.max_depth,
-            compression_level=self._compression_level,
+        self.empty = False
+        try:
+            self.path = self._subset(
+                self.dataset,
+                self.variables,
+                self.f00,
+                self.f99,
+                min_depth=self.min_depth,
+                max_depth=self.max_depth,
+                compression_level=self._compression_level,
+            )
+        except MissingCredentialError:
+            raise
+        except Exception as error:
+            status(
+                f"⚠️ {self.name}: {self.dataset} is not in {self.output_path} and could not be downloaded "
+                f"({type(error).__name__}: {error}). Its dataset is empty: {', '.join(self.variables)} read as zero."
+            )
+            self.path = None
+            self.empty = True
+
+    def _empty_data(self) -> xr.Dataset:
+        """
+        The requested variables without values, over the request.
+
+        They are NaN on `EMPTY_GRID_SIZE` latitudes, longitudes and
+        times of the domain and the period, `EMPTY_PERIOD` long without
+        an end: a dataset that converts and interpolates as a real one,
+        its interpolators reading zero.
+        """
+        start = request_time(self.f00)
+        end = request_time(self.f99)
+        if end is None or end <= start:
+            end = start + EMPTY_PERIOD
+
+        coords = {
+            "time": pd.date_range(start, end, periods=EMPTY_GRID_SIZE),
+            "latitude": np.linspace(self.min_lat, self.max_lat, EMPTY_GRID_SIZE),
+            "longitude": np.linspace(self.min_lon, self.max_lon, EMPTY_GRID_SIZE),
+        }
+        values = np.full((EMPTY_GRID_SIZE,) * 3, np.nan)
+        return xr.Dataset(
+            {variable: (tuple(coords), values) for variable in self.variables},
+            coords=coords,
         )
-        
+
+    def _select_request(self, data: xr.Dataset) -> xr.Dataset:
+        """
+        Keep the domain and the period of the request in a dataset.
+
+        A file found without the server may hold more: the result is
+        then what the server would have sent. Other files are left as
+        they are.
+        """
+        start = request_time(self.f00)
+        end = request_time(self.f99)
+        bounds = {
+            "latitude": (self.min_lat - ANGLE_TOLERANCE, self.max_lat + ANGLE_TOLERANCE),
+            "longitude": (self.min_lon - ANGLE_TOLERANCE, self.max_lon + ANGLE_TOLERANCE),
+            "time": (
+                start - pd.Timedelta(TIME_TOLERANCE, unit="s"),
+                None if end is None else end + pd.Timedelta(TIME_TOLERANCE, unit="s"),
+            ),
+        }
+        for name, (low, high) in bounds.items():
+            values = data[name].to_numpy()
+            if name == "time":
+                low = np.datetime64(low)
+                high = None if high is None else np.datetime64(high)
+            inside = values >= low
+            if high is not None:
+                inside = inside & (values <= high)
+            if inside.any() and not inside.all():
+                data = data.isel({name: np.flatnonzero(inside)})
+        return data
+
     def _read_data(self):
-        self.data = xr.open_dataset(self.path, engine=self.engine)
+        if self.path is None:
+            self.data = self._empty_data()
+        else:
+            self.data = self._select_request(xr.open_dataset(self.path, engine=self.engine))
         
     def _convert_data(self):
         self.data["time"] = self.data["time"].astype(f"datetime64[{self.time_unit}]").astype(float)
