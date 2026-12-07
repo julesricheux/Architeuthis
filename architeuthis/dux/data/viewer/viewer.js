@@ -1866,6 +1866,7 @@
     wind: "#90e0ef",
     waves: "#48bfe3",
     pressure: "#c77dff",
+    fuel: "#ef476f",
   };
   // The sky of the cloud plot: by day and by night, horizon and top, and the
   // clouds lit and in shade, as plot_utils.plot_sky draws it.
@@ -2093,6 +2094,45 @@
     frame.context.fill();
   }
 
+  // The path of a quantity known at the nodes of a route, as a line from
+  // node to node. `base` closes it into an area down to it.
+  function nodePath(frame, route, values, base) {
+    const c = frame.context;
+    c.beginPath();
+    values.forEach((value, index) => {
+      const x = frame.x(route.tim[index]), y = Math.max(frame.top, Math.min(frame.bottom, frame.y(value)));
+      if (index) c.lineTo(x, y); else c.moveTo(x, y);
+    });
+    if (base !== undefined) {
+      c.lineTo(frame.x(route.tim[values.length - 1]), base);
+      c.lineTo(frame.x(route.tim[0]), base);
+      c.closePath();
+    }
+  }
+
+  // The fuel burnt from the departure to each node of a route: its hourly
+  // consumption summed over the segments. In tonnes where the route has
+  // the fuel of its voyage, on which the curve then ends, else in m³.
+  function cumulativeFuel(route) {
+    const rate = series(route, "hourly_consumption");
+    if (!rate) return null;
+    const litres = [0];
+    rate.forEach((value, k) => {
+      const burnt = value === null || value !== value ? 0 : (value * (route.tim[k + 1] - route.tim[k])) / HOUR;
+      litres.push(litres[k] + burnt);
+    });
+    const total = litres[rate.length];
+    const fuel = (route.summary || {}).fuel;
+    const tonnes = typeof fuel === "number" && total > 0;
+    const values = litres.map((value) => value * (tonnes ? fuel / total : 1e-3));
+    return { values, unit: tonnes ? "t" : "m³", digits: values[rate.length] < 10 ? 2 : 1 };
+  }
+
+  // The unit of a plot, which may depend on the route.
+  function plotUnit(plot, route) {
+    return typeof plot.unit === "function" ? plot.unit(route) : plot.unit;
+  }
+
   // A translucent band in the colour of the text, from a series down to
   // `lower(k)` on each segment.
   function fillBand(frame, route, values, lower) {
@@ -2280,6 +2320,36 @@
       },
       readout(route, k) {
         return skyText(route.sky, k);
+      },
+    },
+    {
+      id: "fuel", title: "Cumulative consumption", unit: (route) => cumulativeFuel(route).unit, height: 84,
+      available: (route) => !!cumulativeFuel(route),
+      draw(canvas, route) {
+        const fuel = cumulativeFuel(route);
+        const range = plotRange([fuel.values], 0, null);
+        const frame = plotFrame(canvas, route, range);
+        drawGrid(frame, range);
+        const fill = frame.context.createLinearGradient(0, frame.top, 0, frame.bottom);
+        fill.addColorStop(0, rgba(PLOT_COLORS.fuel, ink(0.6)));
+        fill.addColorStop(1, rgba(PLOT_COLORS.fuel, ink(0.08)));
+        nodePath(frame, route, fuel.values, frame.bottom);
+        frame.context.fillStyle = fill;
+        frame.context.fill();
+        nodePath(frame, route, fuel.values);
+        frame.context.strokeStyle = cssColor("--fg");
+        frame.context.lineWidth = PLOT_LINE;
+        frame.context.lineJoin = "round";
+        frame.context.stroke();
+        return frame;
+      },
+      // The fuel burnt up to the time shown, within its segment, and the
+      // consumption there.
+      readout(route, k) {
+        const fuel = cumulativeFuel(route), rate = series(route, "hourly_consumption");
+        const part = Math.max(0, Math.min(1, (state.t - route.tim[k]) / (route.tim[k + 1] - route.tim[k])));
+        const burnt = fuel.values[k] + part * (fuel.values[k + 1] - fuel.values[k]);
+        return `${chip(PLOT_COLORS.fuel)}<b>${formatFixed(burnt, fuel.digits)}</b> ${fuel.unit} · <b>${formatFixed(rate[k], 0)}</b> L/h`;
       },
     },
   ];
@@ -2918,6 +2988,7 @@
     }
     if (plot.id === "swh") return key(scaleColor("waves", 2) || PLOT_COLORS.waves, "significant height");
     if (plot.id === "pressure") return key(scaleColor("pressure", 1013) || PLOT_COLORS.pressure, "mean sea level");
+    if (plot.id === "fuel") return key(PLOT_COLORS.fuel, "fuel burnt since the departure");
     return "";
   }
 
@@ -3112,7 +3183,7 @@
       const items = drawn.slice(at, at + page.length);
       at += page.length;
       const figures = items.map((item) =>
-        `<figure><figcaption><b>${escapeHtml(item.plot.title)}</b><span class="unit">${escapeHtml(item.plot.unit)}</span>${item.legend}</figcaption>` +
+        `<figure><figcaption><b>${escapeHtml(item.plot.title)}</b><span class="unit">${escapeHtml(plotUnit(item.plot, route))}</span>${item.legend}</figcaption>` +
         `<img src="${item.image}" alt="${escapeHtml(item.plot.title)}"></figure>`).join("");
       return `<section class="page">${index === 0 ? header : ""}${figures}${reportAxis(items[items.length - 1].frame)}${index === pages.length - 1 ? footer : ""}</section>`;
     }).join("");
