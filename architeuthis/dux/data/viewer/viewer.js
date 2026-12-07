@@ -80,32 +80,25 @@
       sea: "#26292d",
       land: "#3c4045",
       coast: "#000000",
-      coastShade: 0.08,
       graticule: "rgba(255,255,255,0.24)",
     },
     light: {
       sea: "#c9ced3",
       land: "#f7f7f5",
       coast: "#000000",
-      coastShade: 0.045,
       graticule: "rgba(0,0,0,0.26)",
     },
   };
   const GRATICULE_WIDTH = 0.8;
 
-  // The coastline: a thin line, shaded on the sea side by lines of growing
-  // width offset towards the sea, which overlap most along the coast. Each
-  // entry is a layer id and its width at zoom 5, in pixels.
-  const COAST_SHADES = 8;
-  const COAST_SHADE_WIDTH = 10;
-  const COAST_LAYERS = Array.from({ length: COAST_SHADES }, (_, i) => [`coast-shade-${i + 1}`, (COAST_SHADE_WIDTH * (i + 1)) / COAST_SHADES])
-    .concat([["coast", 0.5]]);
+  // The coastline: a thin, faint line, of this width at zoom 5, in pixels.
+  const COAST_WIDTH = 0.5;
   // The land and its coast are drawn from two levels of the file: the whole
   // globe from the coarse one, and from DETAIL_ZOOM the finer one, read once
   // the page is shown so that it never delays it. Each layer has a twin of
   // the finer level, its id ending with "-detail".
   const DETAIL_ZOOM = 5;
-  const LAND_LAYERS = ["land"].concat(COAST_LAYERS.map(([id]) => id));
+  const LAND_LAYERS = ["land", "coast"];
   const DETAIL = "-detail";
 
   const ICONS = {
@@ -3987,10 +3980,7 @@
       map.setPaintProperty("graticule", "line-color", colors.graticule);
       ["", DETAIL].forEach((suffix) => {
         map.setPaintProperty("land" + suffix, "fill-color", colors.land);
-        COAST_LAYERS.forEach(([id]) => {
-          map.setPaintProperty(id + suffix, "line-color", colors.coast);
-          if (id !== "coast") map.setPaintProperty(id + suffix, "line-opacity", colors.coastShade);
-        });
+        map.setPaintProperty("coast" + suffix, "line-color", colors.coast);
       });
     }
     rebuildPlots();
@@ -4033,32 +4023,21 @@
     };
   }
 
-  // Signed area of a ring, positive when it turns anticlockwise.
-  function ringArea(points) {
-    let area = 0;
-    for (let i = 0, j = points.length - 1; i < points.length; j = i++) {
-      area += points[j][0] * points[i][1] - points[i][0] * points[j][1];
-    }
-    return area / 2;
-  }
-
   // Edges that are not coast: the cuts along the antimeridian and the
   // southern edge of Antarctica.
   function artificialEdge(a, b) {
     return (Math.abs(a[0]) >= 179.99 && Math.abs(b[0]) >= 179.99) || (a[1] <= -84.9 && b[1] <= -84.9);
   }
 
-  // The coastline as lines with the sea on their right: outer rings turn
-  // anticlockwise and holes clockwise, so that a positive offset goes
-  // towards the sea, cut where the rings follow no coast.
+  // The coastline as lines: the rings of the land, cut where they follow
+  // no coast.
   function coastData(land) {
     const lines = [];
     land.features.forEach((feature) => {
-      feature.geometry.coordinates.forEach((ring, index) => {
+      feature.geometry.coordinates.forEach((ring) => {
         let points = ring.slice();
         if (points.length > 1 && points[0][0] === points[points.length - 1][0] && points[0][1] === points[points.length - 1][1]) points.pop();
         if (points.length < 2) return;
-        if ((ringArea(points) > 0) !== (index === 0)) points.reverse();
         // Start on a cut, if any, so that no line goes across it.
         const cut = points.findIndex((point, i) => artificialEdge(point, points[(i + 1) % points.length]));
         const closed = cut < 0;
@@ -4167,8 +4146,7 @@
     });
     const hidden = { visibility: "none" };
     const round = { "line-join": "round", "line-cap": "round" };
-    // Land is flat and covers the weather and the coast shade, which then
-    // shows on the sea side only, even where the offset lines cross a cape.
+    // Land is flat and covers the weather, under its thin coastline.
     const layers = [
       { id: "sea", type: "background", paint: { "background-color": theme.sea } },
       { id: "osm", type: "raster", source: "osm", layout: hidden },
@@ -4176,17 +4154,15 @@
     ];
     // Each land layer and its twin of the finer level, empty until it is read.
     const twins = (layer) => [layer, Object.assign({}, layer, { id: layer.id + DETAIL, source: layer.source + DETAIL, minzoom: DETAIL_ZOOM })];
-    const line = (id, width, opacity, offset) => twins({
-      id,
-      type: "line",
-      source: "coast",
-      layout: round,
-      paint: { "line-color": theme.coast, "line-width": zoomed(width), "line-opacity": opacity, "line-offset": zoomed(offset) },
-    });
-    COAST_LAYERS.forEach(([id, width]) => { if (id !== "coast") layers.push(...line(id, width, theme.coastShade, width / 2)); });
     layers.push(
       ...twins({ id: "land", type: "fill", source: "land", paint: { "fill-color": theme.land } }),
-      ...line("coast", 0.5, COAST_OPACITY, 0)
+      ...twins({
+        id: "coast",
+        type: "line",
+        source: "coast",
+        layout: round,
+        paint: { "line-color": theme.coast, "line-width": zoomed(COAST_WIDTH), "line-opacity": COAST_OPACITY },
+      })
     );
     layers.push({ id: "graticule", type: "line", source: "graticule", paint: { "line-color": theme.graticule, "line-width": GRATICULE_WIDTH } });
     SEAMARK_LEVELS.forEach(([zoom], index) => {
