@@ -367,7 +367,7 @@ def cloud_fields(
 
 # One dataset per model, the waves on the grid of the wind. share.py reads the GFS names
 # (prmsl, dirpw, perpw) as well as the IFS ones, and shows any other field: add it to
-# ATMOSPHERE_FIELDS or WAVE_FIELDS to share it. The wave slope comes from the height and period.
+# ATMOSPHERE_FIELDS or WAVE_FIELDS to share it. The wave steepness comes from the height and period.
 DS = {}
 for model in MODELS:
     atmosphere = ATMOS[model].data

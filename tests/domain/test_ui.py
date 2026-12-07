@@ -367,7 +367,7 @@ def test_every_field_of_the_forecasts_is_offered_and_ticked(ui, layout):
 
     assert [option["value"] for option in offered] == offered_layers(ui, IFS_LAYERS)
     labels = {option["value"]: option["label"] for option in offered}
-    assert [labels[layer] for layer in ("period", "slope", "clouds")] == ["Wave period", "Wave slope", "Clouds"]
+    assert [labels[layer] for layer in ("period", "slope", "clouds")] == ["Wave period", "Wave steepness", "Clouds"]
     assert layout["fields-select"]["value"] == [option["value"] for option in offered]
 
 

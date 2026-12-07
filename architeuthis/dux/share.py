@@ -252,10 +252,10 @@ def _cover_to_percent(values):
 # first of `names` that a forecast has: label, unit, conversion to that
 # unit, colour scale (`windy_colormaps.FIELD_COLORMAPS`) or categories,
 # ticks, decimals, values under which nothing is drawn (`floor`), and
-# arrows drawn with it. `slope` is computed from the waves and their
-# period. Any other field of a forecast is shown in its own units, on a
-# scale of its values, and so are the `add_function` models of a
-# `Forecast` of time and position.
+# arrows drawn with it. `slope`, the wave steepness, is computed from the
+# waves and their period. Any other field of a forecast is shown in its
+# own units, on a scale of its values, and so are the `add_function`
+# models of a `Forecast` of time and position.
 FIELDS = {
     "period": {
         "names": ("mwp", "mp2", "pp1d", "perpw"),
@@ -269,7 +269,7 @@ FIELDS = {
     },
     "slope": {
         "names": (),
-        "label": "Wave slope",
+        "label": "Wave steepness",
         "unit": "%",
         "description": "Wave steepness, 2 pi Hs / (g T2), from the height and period",
         "colormap": FIELD_COLORMAPS["slope"],

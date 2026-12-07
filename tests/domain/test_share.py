@@ -447,7 +447,7 @@ def test_functions_of_a_forecast_are_layers(reports, dataset):
 def test_forecast_fields_lists_the_layers_of_every_forecast(dataset):
     fields = share.forecast_fields({"IFS": dataset, "WAVES": wave_period_dataset()[["swh", "mwd", "mwp"]]})
 
-    assert fields == {"wind": "Wind", "waves": "Waves", "pressure": "Pressure", "period": "Wave period", "slope": "Wave slope"}
+    assert fields == {"wind": "Wind", "waves": "Waves", "pressure": "Pressure", "period": "Wave period", "slope": "Wave steepness"}
 
 
 def test_forecasts_outside_the_routes_are_kept_whole(reports):
