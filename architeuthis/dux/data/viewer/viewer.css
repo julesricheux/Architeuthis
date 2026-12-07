@@ -336,11 +336,13 @@ body.plots-open .route-row.plotted { box-shadow: inset 2px 0 0 var(--accent); }
   left: var(--gap);
   right: var(--gap);
   bottom: var(--gap);
-  padding: 8px 12px 10px;
+  padding: 4px 12px 8px;
   z-index: 3;
   user-select: none;
 }
-.tl-controls { display: flex; align-items: center; gap: 6px; margin-bottom: 6px; }
+.tl-controls { display: flex; align-items: center; gap: 6px; margin-bottom: 2px; }
+.tl-controls .icon-button { width: 28px; height: 28px; }
+.tl-controls .icon-button.play { width: 30px; height: 30px; }
 #tl-time { font-weight: 650; font-size: 14px; font-variant-numeric: tabular-nums; margin-left: 6px; white-space: nowrap; }
 #tl-time .muted { font-weight: 500; font-size: 12px; margin-left: 6px; }
 .tl-spacer { flex: 1; }
@@ -359,14 +361,14 @@ body.plots-open .route-row.plotted { box-shadow: inset 2px 0 0 var(--accent); }
   text-overflow: ellipsis;
   text-align: right;
 }
-#tl-labels .tl-axis-spacer { height: 22px; }
+#tl-labels .tl-axis-spacer { height: 20px; }
 #tl-lanes { position: relative; cursor: pointer; touch-action: none; min-width: 0; }
-#tl-axis { position: relative; height: 22px; border-bottom: 1px solid var(--line); overflow: hidden; }
+#tl-axis { position: relative; height: 20px; border-bottom: 1px solid var(--line); overflow: hidden; }
 .tl-tick { position: absolute; bottom: 0; width: 1px; height: 5px; background: var(--faint); }
-.tl-tick.day { height: 22px; }
+.tl-tick.day { height: 20px; }
 .tl-day {
   position: absolute;
-  top: 2px;
+  top: 1px;
   padding-left: 4px;
   font-size: 11px;
   font-weight: 600;
@@ -383,7 +385,7 @@ body.plots-open .route-row.plotted { box-shadow: inset 2px 0 0 var(--accent); }
 .tl-row.off .tl-span { opacity: 0.3; }
 .tl-now { position: absolute; top: 0; bottom: 0; width: 0; border-left: 1px dashed var(--mark); pointer-events: none; }
 #tl-cursor { position: absolute; top: 0; bottom: -2px; width: 2px; margin-left: -1px; background: var(--accent); pointer-events: none; }
-#tl-handle { position: absolute; top: 4px; left: -6px; width: 14px; height: 14px; border-radius: 50%; background: var(--accent); }
+#tl-handle { position: absolute; top: 3px; left: -6px; width: 14px; height: 14px; border-radius: 50%; background: var(--accent); }
 #tl-hover {
   position: absolute;
   top: -28px;
