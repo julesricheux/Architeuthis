@@ -633,7 +633,7 @@ body.plots-open #readout {
   max-width: calc(100% - 3 * var(--gap) - 220px - var(--plots-width));
 }
 
-/* Handles that resize the left panel and the plots */
+/* Handles that resize the note and the left panel together, and the plots */
 
 .resize-handle { position: absolute; width: 8px; cursor: ew-resize; touch-action: none; display: none; z-index: 5; }
 .resize-handle::after {
@@ -650,7 +650,7 @@ body.plots-open #readout {
   transition: opacity 0.15s;
 }
 .resize-handle:hover::after, body.resizing .resize-handle::after { opacity: 0.7; }
-body.panel-open .panel-handle { display: block; }
+.left-handle { display: block; }
 .plots-handle { top: var(--gap); bottom: calc(var(--tl-height) + 2 * var(--gap)); right: calc(var(--plots-width) + var(--gap) - 4px); }
 body.plots-open .plots-handle { display: block; }
 body.resizing, body.resizing * { cursor: ew-resize !important; user-select: none; }
@@ -659,7 +659,7 @@ body.resizing, body.resizing * { cursor: ew-resize !important; user-select: none
 
 @media (max-width: 720px) {
   #plots { left: var(--gap); width: auto; z-index: 4; background: var(--panel-strong); }
-  body.panel-open .panel-handle, body.plots-open .plots-handle { display: none; }
+  .left-handle, body.plots-open .plots-handle { display: none; }
   body.plots-open #legend, body.plots-open #readout { display: none; }
   body.plots-open .maplibregl-ctrl-top-right, body.plots-open .maplibregl-ctrl-bottom-right { right: 4px; }
   :root { --gap: 8px; --panel-width: calc(100vw - 16px); }

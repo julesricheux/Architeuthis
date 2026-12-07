@@ -3516,6 +3516,7 @@
     $("panel").hidden = !open;
     $("panel-toggle").setAttribute("aria-expanded", open ? "true" : "false");
     document.body.classList.toggle("panel-open", open);
+    placeLeftHandles();
     // On a phone, the panel and the plots take the same place.
     if (open && state.plotsOpen && narrow()) setPlots(false);
     persist();
@@ -3544,33 +3545,39 @@
       if (width) root.setProperty(`--${kind}-width-user`, `${clampWidth(kind, width)}px`);
       else root.removeProperty(`--${kind}-width-user`);
     });
-    placePanelHandle();
+    placeLeftHandles();
   }
 
-  // The handle of the left panel follows its edge, below the header and
-  // the note.
-  function placePanelHandle() {
-    const handle = document.querySelector(".panel-handle");
-    if (!handle) return;
-    const panel = $("panel");
-    handle.style.top = `${panel.offsetTop}px`;
-    handle.style.height = `${panel.offsetHeight}px`;
-    handle.style.left = `${panel.offsetLeft + panel.offsetWidth - 4}px`;
+  // The note and the panel share one width, and each has a handle on its
+  // edge while it is shown.
+  const LEFT_HANDLES = { "note-handle": "note", "panel-handle": "panel" };
+
+  function placeLeftHandles() {
+    Object.entries(LEFT_HANDLES).forEach(([name, id]) => {
+      const handle = document.querySelector("." + name);
+      if (!handle) return;
+      const box = $(id);
+      handle.hidden = box.hidden;
+      handle.style.top = `${box.offsetTop}px`;
+      handle.style.height = `${box.offsetHeight}px`;
+      handle.style.left = `${box.offsetLeft + box.offsetWidth - 4}px`;
+    });
   }
 
   function setupResizers() {
-    const panelHandle = element("div", "resize-handle panel-handle");
+    Object.keys(LEFT_HANDLES).forEach((name) => {
+      const handle = element("div", `resize-handle left-handle ${name}`);
+      handle.title = "Drag to resize the panel, double-click for its first width";
+      $("left").append(handle);
+      resizer(handle, "panel", (x) => x - $("left").getBoundingClientRect().left);
+    });
     const plotsHandle = element("div", "resize-handle plots-handle");
-    panelHandle.title = "Drag to resize the panel, double-click for its first width";
     plotsHandle.title = "Drag to resize the plots, double-click for their first width";
-    $("left").append(panelHandle);
     document.body.append(plotsHandle);
-    resizer(panelHandle, "panel", (x) => x - $("panel").getBoundingClientRect().left);
     resizer(plotsHandle, "plots", (x) => $("plots").getBoundingClientRect().right - x);
     if (window.ResizeObserver) {
-      const observer = new ResizeObserver(placePanelHandle);
-      observer.observe($("panel"));
-      observer.observe($("left"));
+      const observer = new ResizeObserver(placeLeftHandles);
+      ["note", "panel", "left"].forEach((id) => observer.observe($(id)));
     }
     window.addEventListener("resize", applyWidths);
     applyWidths();
@@ -3621,6 +3628,7 @@
     $("note").textContent = note;
     $("note-toggle").hidden = !note;
     $("note").hidden = !note || !state.noteOpen;
+    placeLeftHandles();
     $("note-toggle").classList.toggle("active", !!note && state.noteOpen);
   }
 
