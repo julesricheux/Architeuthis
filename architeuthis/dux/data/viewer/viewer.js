@@ -1507,7 +1507,10 @@
     return rows;
   }
 
-  function popupContent(route, k, t, phase) {
+  // The tooltip of a point of a route: its time, the analyst's comment and
+  // the values on its segment. The boats have none: the plots beside the
+  // map tell the values at the time shown.
+  function popupContent(route, k) {
     const cell = (name) => {
       if (!name) return '<span></span><span></span>';
       const meta = scene.variables[name];
@@ -1516,22 +1519,15 @@
     };
     const rows = tooltipRows(hoverVariables().filter((name) => route.values[name]))
       .map((row) => cell(row.cells[0]) + cell(row.cells[1]));
-    let when = formatTime(t);
-    if (phase === "before") when = `Not under way yet · ETD ${formatShort(route.etd)}`;
-    if (phase === "after") when = `Arrived · ETA ${formatShort(route.eta)}`;
-    const shown = phase === "under way" || phase === "segment";
     const total = route.summary.fuel !== null ? `<div class="popup-fuel"><span>Voyage fuel</span><b>${route.summary.fuel.toFixed(1)} t</b></div>` : "";
-    // A point tells its comment, a boat the description of its route.
-    const comment = phase === "segment" ? commentAt(route, k) : "";
-    const description = phase === "segment" ? "" : routeDescription(route);
+    const comment = commentAt(route, k);
     return (
       `<div class="popup-title"><span class="swatch" style="background:${route.color}"></span>${escapeHtml(routeLabel(route))}</div>` +
-      `<div class="popup-time">${escapeHtml(when)}</div>` +
+      `<div class="popup-time">${escapeHtml(formatTime(route.ctim[k]))}</div>` +
       (comment ? `<div class="popup-text comment" style="--route:${route.color}">${escapeHtml(comment)}</div>` : "") +
-      (description ? `<div class="popup-text">${escapeHtml(description)}</div>` : "") +
-      (shown && rows.length ? `<div class="popup-grid">${rows.join("")}</div>` : "") +
+      (rows.length ? `<div class="popup-grid">${rows.join("")}</div>` : "") +
       total +
-      (state.editable && phase === "segment" ? `<div class="popup-hint">Click to ${comment ? "edit the" : "add a"} comment</div>` : "")
+      (state.editable ? `<div class="popup-hint">Click to ${comment ? "edit the" : "add a"} comment</div>` : "")
     );
   }
 
@@ -1540,24 +1536,18 @@
     if (!target) { if (popup) { popup.remove(); popup = null; } return; }
     const route = routeById(target.id);
     if (!route || state.hidden[route.id] || !includedRoutes().includes(route)) { state.popup = null; showPopup(); return; }
-    let lngLat, html;
-    if (target.kind === "boat") {
-      const position = routePosition(route, state.t);
-      lngLat = [position.lon, position.lat];
-      html = popupContent(route, position.k, state.t, position.phase);
-    } else {
-      lngLat = [route.clon[target.k], route.clat[target.k]];
-      html = popupContent(route, target.k, route.ctim[target.k], "segment");
-    }
     if (!popup) popup = new maplibregl.Popup({ closeButton: false, closeOnClick: false, offset: 10, maxWidth: "380px" });
-    popup.setLngLat(lngLat).setHTML(html);
+    popup.setLngLat([route.clon[target.k], route.clat[target.k]]).setHTML(popupContent(route, target.k));
     if (!popup.isOpen()) popup.addTo(map);
   }
 
+  // What is under the pointer: a point of a route, a commented one first,
+  // else a boat. A boat over a point leaves the point its tooltip and its
+  // comment editor, and is only clicked for the plots of its route.
   function pick(point) {
     const hits = map.queryRenderedFeatures(point, { layers: ["boats", "comments", "route-hit"] });
     if (!hits.length) return null;
-    const hit = hits.find((feature) => feature.layer.id === "boats") || hits.find((feature) => feature.layer.id === "comments") || hits[0];
+    const hit = hits.find((feature) => feature.layer.id === "comments") || hits.find((feature) => feature.layer.id === "route-hit") || hits[0];
     return hit.layer.id === "boats"
       ? { kind: "boat", id: hit.properties.id }
       : { kind: "point", id: hit.properties.id, k: hit.properties.k };
@@ -1567,7 +1557,7 @@
     const target = pick(event.point);
     map.getCanvas().style.cursor = target ? "pointer" : "";
     if (!state.editing) {
-      state.popup = target;
+      state.popup = target && target.kind === "point" ? target : null;
       showPopup();
     }
     state.pointer = event.lngLat;
@@ -1721,7 +1711,7 @@
   function updateReadout() {
     const readout = $("readout");
     const pointer = state.pointer;
-    // A route tooltip already tells the conditions there.
+    // The tooltip of a route point already tells the conditions there.
     if (!pointer || state.popup || state.editing) { readout.hidden = true; return; }
     const items = [`<span class="position">${formatPosition(pointer.lat, pointer.lng)}</span>`];
     const found = conditions(pointer.lat, pointer.lng);
@@ -3908,7 +3898,6 @@
     if (!state.ready) return;
     updateCursor();
     updateBoats();
-    showPopup();
     updateReadout();
     updatePicker();
     updatePlotCursors();
